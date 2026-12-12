@@ -25,6 +25,7 @@ import { BookingsView } from './components/BookingsView';
 import { ClientPortalView } from './components/ClientPortalView';
 import { ClientsView } from './components/ClientsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GmailWorkspaceView } from './components/GmailWorkspaceView';
 import { InvoicesView } from './components/InvoicesView';
 import { BookingModal } from './components/modals/BookingModal';
 import { ClientAuthModal } from './components/modals/ClientAuthModal';
@@ -47,6 +48,7 @@ import type {
   Client,
   ClientAccount,
   ClientSection,
+  GmailComposePrefill,
   Invoice,
   Payment,
   PortalMode,
@@ -61,12 +63,14 @@ const ADMIN_NAV_ITEMS: { id: AppSection; label: string; icon: typeof LayoutDashb
   { id: 'clients', label: 'Clients', icon: Users },
   { id: 'invoices', label: 'Invoices', icon: FileText },
   { id: 'payments', label: 'Payments', icon: CreditCard },
+  { id: 'gmail', label: 'Gmail', icon: Mail },
 ];
 
 const CLIENT_NAV_ITEMS: { id: ClientSection; label: string; icon: typeof Building2 }[] = [
   { id: 'browse', label: 'Browse Venues', icon: Building2 },
   { id: 'my_bookings', label: 'My Bookings', icon: Calendar },
   { id: 'my_billing', label: 'My Invoices & Receipts', icon: Receipt },
+  { id: 'gmail', label: 'Gmail', icon: Mail },
 ];
 
 const ADMIN_SECTION_TITLES: Record<AppSection, string> = {
@@ -75,12 +79,14 @@ const ADMIN_SECTION_TITLES: Record<AppSection, string> = {
   clients: 'Clients',
   invoices: 'Invoices',
   payments: 'Payments',
+  gmail: 'Gmail Communications',
 };
 
 const CLIENT_SECTION_TITLES: Record<ClientSection, string> = {
   browse: 'Kenya Venue Catalog',
   my_bookings: 'My Bookings',
   my_billing: 'My Invoices & Receipts',
+  gmail: 'Gmail Inbox & Support',
 };
 
 function AtriumWorkspace() {
@@ -131,6 +137,7 @@ function AtriumWorkspace() {
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentPreselectInvoice, setPaymentPreselectInvoice] = useState<Invoice | null>(null);
   const [paymentClientScoped, setPaymentClientScoped] = useState(false);
+  const [gmailComposePrefill, setGmailComposePrefill] = useState<GmailComposePrefill | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -249,6 +256,45 @@ function AtriumWorkspace() {
     showToast(`Receipt PDF downloaded for ${invoice.invoiceNumber}.`);
   };
 
+  const handleEmailInvoice = useCallback(
+    (invoice: Invoice) => {
+      const client = store.clients.find((c) => c.id === invoice.clientId);
+      const booking = invoice.bookingId
+        ? store.bookings.find((b) => b.id === invoice.bookingId)
+        : undefined;
+      const venue = booking ? store.venues.find((v) => v.id === booking.venueId) : undefined;
+
+      setGmailComposePrefill({
+        key: Date.now(),
+        to: client?.email || '',
+        subject: `Invoice ${invoice.invoiceNumber}${booking ? ` — ${booking.eventTitle}` : ''} | A&A events`,
+        body: [
+          `Hello ${client?.name || 'Valued Client'},`,
+          '',
+          `Please find the billing details for invoice ${invoice.invoiceNumber}:`,
+          booking ? `• Event: ${booking.eventTitle} (${booking.eventDate})` : null,
+          venue ? `• Venue: ${venue.name}` : null,
+          `• Total Amount: ${formatCurrency(invoice.totalAmount)}`,
+          `• Amount Paid: ${formatCurrency(invoice.amountPaid)}`,
+          `• Balance Due: ${formatCurrency(invoice.balanceDue)}`,
+          `• Due Date: ${invoice.dueDate}`,
+          '',
+          'You can view and settle this invoice directly from your A&A events Client Portal.',
+          '',
+          'Warm regards,',
+          'A&A events',
+          `Customer Service: ${CUSTOMER_SERVICE_PHONE} | ${CUSTOMER_SERVICE_EMAIL}`,
+        ]
+          .filter((line): line is string => line !== null)
+          .join('\n'),
+      });
+      setPortal('admin');
+      setAdminSection('gmail');
+      setMobileMenuOpen(false);
+    },
+    [store.clients, store.bookings, store.venues]
+  );
+
   const renderPrimaryCta = () => {
     if (portal === 'client') {
       if (clientSection === 'my_billing') {
@@ -347,6 +393,17 @@ function AtriumWorkspace() {
           >
             <Plus className="w-3.5 h-3.5" />
             Record Payment
+          </button>
+        );
+      case 'gmail':
+        return (
+          <button
+            type="button"
+            onClick={() => openNewInvoice()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            New Invoice
           </button>
         );
     }
@@ -681,6 +738,20 @@ function AtriumWorkspace() {
                     onBookVenue={openClientBooking}
                     onPreviewInvoice={(inv) => setPreviewInvoiceId(inv.id)}
                     onPayInvoice={(inv) => openRecordPayment(inv, true)}
+                    gmailSlot={
+                      <GmailWorkspaceView
+                        portal="client"
+                        accessToken={store.gmailAccessToken}
+                        connectedEmail={store.gmailEmail}
+                        clients={store.clients}
+                        bookings={store.bookings}
+                        invoices={store.invoices}
+                        onConnectGmail={store.connectGmail}
+                        onDisconnectGmail={store.disconnectGmail}
+                        onAuthExpired={store.clearGmailSession}
+                        onNotify={showToast}
+                      />
+                    }
                   />
                 ) : !store.adminAuthorized ? (
                   <AdminAuthGate
@@ -782,6 +853,7 @@ function AtriumWorkspace() {
                         onPreviewInvoice={(inv) => setPreviewInvoiceId(inv.id)}
                         onRecordPayment={(inv) => openRecordPayment(inv, false)}
                         onUpdateInvoiceStatus={store.updateInvoiceStatus}
+                        onEmailInvoice={handleEmailInvoice}
                       />
                     )}
 
@@ -795,6 +867,23 @@ function AtriumWorkspace() {
                         onRecordPayment={() => openRecordPayment(undefined, false)}
                         onPreviewInvoice={(inv) => setPreviewInvoiceId(inv.id)}
                         onDeletePayment={store.deletePayment}
+                      />
+                    )}
+
+                    {adminSection === 'gmail' && (
+                      <GmailWorkspaceView
+                        portal="admin"
+                        accessToken={store.gmailAccessToken}
+                        connectedEmail={store.gmailEmail}
+                        clients={store.clients}
+                        bookings={store.bookings}
+                        invoices={store.invoices}
+                        composePrefill={gmailComposePrefill}
+                        onClearPrefill={() => setGmailComposePrefill(null)}
+                        onConnectGmail={store.connectGmail}
+                        onDisconnectGmail={store.disconnectGmail}
+                        onAuthExpired={store.clearGmailSession}
+                        onNotify={showToast}
                       />
                     )}
                   </>
@@ -944,6 +1033,7 @@ function AtriumWorkspace() {
         payments={store.payments}
         onClose={() => setPreviewInvoiceId(null)}
         onRecordPayment={(inv) => openRecordPayment(inv, portal === 'client')}
+        onEmailInvoice={portal === 'admin' ? handleEmailInvoice : undefined}
       />
 
       <PaymentModal

@@ -1,4 +1,4 @@
-import { CreditCard, Download, Printer, X } from 'lucide-react';
+import { CreditCard, Download, Mail, Printer, X } from 'lucide-react';
 import { CUSTOMER_SERVICE_EMAIL, CUSTOMER_SERVICE_PHONE } from '../../constants/support';
 import type { Booking, Client, Invoice, Payment, Venue } from '../../types';
 import { formatCurrency, formatDisplayDate, formatDisplayTime } from '../../utils/billing';
@@ -13,6 +13,7 @@ interface InvoicePreviewModalProps {
   payments: Payment[];
   onClose: () => void;
   onRecordPayment: (invoice: Invoice) => void;
+  onEmailInvoice?: (invoice: Invoice) => void;
 }
 
 export function InvoicePreviewModal({
@@ -23,6 +24,7 @@ export function InvoicePreviewModal({
   payments,
   onClose,
   onRecordPayment,
+  onEmailInvoice,
 }: InvoicePreviewModalProps) {
   if (!invoice) return null;
 
@@ -62,6 +64,19 @@ export function InvoicePreviewModal({
               <Download className="w-3.5 h-3.5" />
               Download PDF
             </button>
+            {onEmailInvoice && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onEmailInvoice(invoice);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                Email via Gmail
+              </button>
+            )}
             <button
               type="button"
               onClick={() => window.print()}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CreditCard, Download, Eye, FileText, Search } from 'lucide-react';
+import { CreditCard, Download, Eye, FileText, Mail, Search } from 'lucide-react';
 import type { Booking, Client, Invoice, InvoiceStatus, Payment, PeriodFilter, Venue } from '../types';
 import { formatCurrency, formatDisplayDate } from '../utils/billing';
 import { filterByPeriod, getPeriodLabel } from '../utils/dateFilters';
@@ -18,6 +18,7 @@ interface InvoicesViewProps {
   onPreviewInvoice: (invoice: Invoice) => void;
   onRecordPayment: (invoice: Invoice) => void;
   onUpdateInvoiceStatus: (invoiceId: string, status: InvoiceStatus) => void;
+  onEmailInvoice?: (invoice: Invoice) => void;
 }
 
 const STATUS_TABS: { id: 'all' | InvoiceStatus; label: string }[] = [
@@ -41,6 +42,7 @@ export function InvoicesView({
   onPreviewInvoice,
   onRecordPayment,
   onUpdateInvoiceStatus,
+  onEmailInvoice,
 }: InvoicesViewProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | InvoiceStatus>('all');
   const [search, setSearch] = useState('');
@@ -222,6 +224,17 @@ export function InvoicesView({
                           <Download className="w-3.5 h-3.5" />
                           PDF
                         </button>
+                        {onEmailInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => onEmailInvoice(inv)}
+                            aria-label={`Email invoice ${inv.invoiceNumber} via Gmail`}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-900"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            Gmail
+                          </button>
+                        )}
                         {inv.status === 'draft' && (
                           <button
                             type="button"

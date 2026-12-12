@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -16,7 +16,11 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  clearGmailAccessToken,
+  connectGmailWithGoogle,
   db,
+  getGmailAccessToken,
+  getGmailConnectedEmail,
   handleFirestoreError,
   OperationType,
   signInWithGoogle,
@@ -55,8 +59,29 @@ import {
 const LOCAL_STORAGE_KEY = 'aa_events_workspace_v3';
 const LOCAL_CLIENT_SESSION_KEY = 'aa_events_active_client_v1';
 const LOCAL_ADMIN_SESSION_KEY = 'aa_events_admin_session_v1';
+const GMAIL_ONLY_SESSION_HINT_KEY = 'aa_events_gmail_only_auth_v1';
 const BROADCAST_CHANNEL_NAME = 'aa_events_sync';
 export const ADMIN_EMAIL = ADMIN_PRIMARY_EMAIL;
+
+function loadGmailOnlyHint(): boolean {
+  try {
+    return sessionStorage.getItem(GMAIL_ONLY_SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveGmailOnlyHint(enabled: boolean): void {
+  try {
+    if (enabled) {
+      sessionStorage.setItem(GMAIL_ONLY_SESSION_HINT_KEY, '1');
+    } else {
+      sessionStorage.removeItem(GMAIL_ONLY_SESSION_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface WorkspaceData {
   venues: Venue[];
@@ -218,6 +243,14 @@ export function useEventBillingStore() {
   const [seedingCloud, setSeedingCloud] = useState(false);
   const [availabilitySlots, setAvailabilitySlots] = useState<AvailabilitySlot[]>([]);
 
+  // In-memory-only Gmail OAuth access token state (never written to web storage)
+  const [gmailAccessToken, setGmailAccessToken] = useState<string | null>(() =>
+    getGmailAccessToken()
+  );
+  const [gmailEmail, setGmailEmail] = useState<string | null>(() => getGmailConnectedEmail());
+  const [gmailOnlyMode, setGmailOnlyMode] = useState<boolean>(() => loadGmailOnlyHint());
+  const gmailOnlyRef = useRef<boolean>(loadGmailOnlyHint());
+
   // Python backend session restored via HttpOnly cookie (/api/auth/me)
   const [backendAccount, setBackendAccount] = useState<ClientAccount | null>(null);
 
@@ -261,10 +294,16 @@ export function useEventBillingStore() {
   }, [user]);
 
   useEffect(() => {
-    testConnection();
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
       if (firebaseUser) {
+        if (gmailOnlyRef.current) {
+          // Gmail-only OAuth connection: preserve active Local/Python Admin or Client session
+          setCloudIsAdmin(false);
+          setLoading(false);
+          setAuthReady(true);
+          return;
+        }
         let isAdminFlag =
           firebaseUser.email?.toLowerCase() === ADMIN_EMAIL && firebaseUser.emailVerified;
         if (!isAdminFlag && firebaseUser.emailVerified) {
@@ -288,6 +327,12 @@ export function useEventBillingStore() {
           setLocalAdminAuthorized(false);
         }
       } else {
+        clearGmailAccessToken();
+        setGmailAccessToken(null);
+        setGmailEmail(null);
+        gmailOnlyRef.current = false;
+        saveGmailOnlyHint(false);
+        setGmailOnlyMode(false);
         setCloudIsAdmin(false);
         setData(loadLocalWorkspace());
         setLoading(false);
@@ -297,7 +342,7 @@ export function useEventBillingStore() {
     return unsub;
   }, []);
 
-  const uid = user?.uid ?? null;
+  const uid = gmailOnlyMode ? null : user?.uid ?? null;
   const isCloudMode = Boolean(authReady && uid);
   const adminAuthorized = isCloudMode ? cloudIsAdmin : localAdminAuthorized;
 
@@ -309,6 +354,7 @@ export function useEventBillingStore() {
       return;
     }
 
+    void testConnection();
     setLoading(true);
     setSyncError(null);
     const loadedFlags = {
@@ -538,6 +584,9 @@ export function useEventBillingStore() {
 
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
+    gmailOnlyRef.current = false;
+    saveGmailOnlyHint(false);
+    setGmailOnlyMode(false);
     try {
       await signInWithGoogle();
     } catch (err) {
@@ -545,8 +594,52 @@ export function useEventBillingStore() {
     }
   }, []);
 
+  const connectGmail = useCallback(async () => {
+    setAuthError(null);
+    const preserveLocalOrPythonMode = !isCloudMode;
+    if (preserveLocalOrPythonMode) {
+      gmailOnlyRef.current = true;
+      saveGmailOnlyHint(true);
+      setGmailOnlyMode(true);
+    }
+    try {
+      const connected = await connectGmailWithGoogle();
+      setGmailAccessToken(connected.accessToken);
+      setGmailEmail(connected.email);
+      return connected;
+    } catch (err) {
+      if (preserveLocalOrPythonMode && !auth.currentUser) {
+        gmailOnlyRef.current = false;
+        saveGmailOnlyHint(false);
+        setGmailOnlyMode(false);
+      }
+      throw err;
+    }
+  }, [isCloudMode]);
+
+  const clearGmailSession = useCallback(() => {
+    clearGmailAccessToken();
+    setGmailAccessToken(null);
+    setGmailEmail(null);
+  }, []);
+
+  const disconnectGmail = useCallback(async () => {
+    clearGmailAccessToken();
+    setGmailAccessToken(null);
+    setGmailEmail(null);
+    if (gmailOnlyRef.current && user) {
+      gmailOnlyRef.current = false;
+      saveGmailOnlyHint(false);
+      setGmailOnlyMode(false);
+      await signOutUser();
+    }
+  }, [user]);
+
   const handleSignOut = useCallback(async () => {
     setAuthError(null);
+    clearGmailAccessToken();
+    setGmailAccessToken(null);
+    setGmailEmail(null);
     saveLocalSessionAccountId(null);
     setLocalSessionAccountId(null);
     saveLocalAdminAuthorized(false);
@@ -610,6 +703,9 @@ export function useEventBillingStore() {
 
   const signOutAdmin = useCallback(async () => {
     setAuthError(null);
+    clearGmailAccessToken();
+    setGmailAccessToken(null);
+    setGmailEmail(null);
     saveLocalAdminAuthorized(false);
     setLocalAdminAuthorized(false);
     if (user) {
@@ -930,6 +1026,9 @@ export function useEventBillingStore() {
   );
 
   const signOutClientAccount = useCallback(async () => {
+    clearGmailAccessToken();
+    setGmailAccessToken(null);
+    setGmailEmail(null);
     await revokeBackendSession();
     setBackendAccount(null);
     saveLocalSessionAccountId(null);
@@ -1633,6 +1732,11 @@ export function useEventBillingStore() {
     activities: data.activities,
     currentClientAccount,
     conflictScheduleBookings,
+    gmailAccessToken,
+    gmailEmail,
+    connectGmail,
+    disconnectGmail,
+    clearGmailSession,
     handleSignIn,
     handleSignOut,
     signInAdmin,

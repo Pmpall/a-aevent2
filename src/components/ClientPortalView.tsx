@@ -63,6 +63,7 @@ interface ClientPortalViewProps {
   onBookVenue: (venueId?: string) => void;
   onPreviewInvoice: (invoice: Invoice) => void;
   onPayInvoice: (invoice: Invoice) => void;
+  gmailSlot?: React.ReactNode;
 }
 
 type CityFilter = 'all' | 'Nairobi' | 'Mombasa';
@@ -83,6 +84,7 @@ export function ClientPortalView({
   onBookVenue,
   onPreviewInvoice,
   onPayInvoice,
+  gmailSlot,
 }: ClientPortalViewProps) {
   const [selectedDate, setSelectedDate] = useState('2026-12-18');
   const [cityFilter, setCityFilter] = useState<CityFilter>('all');
@@ -638,6 +640,21 @@ export function ClientPortalView({
           </div>
         )}
         </section>
+      </div>
+    );
+  }
+
+  if (section === 'gmail') {
+    if (!currentAccount) {
+      return renderLockedGate(
+        'Gmail Inbox & Support',
+        `Sign in with your client account to connect Gmail and email A&A events (${CUSTOMER_SERVICE_EMAIL}) directly from the portal.`
+      );
+    }
+    return (
+      <div className="space-y-6">
+        {renderWelcomeBanner()}
+        {gmailSlot}
       </div>
     );
   }

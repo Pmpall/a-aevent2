@@ -4,10 +4,17 @@ export type InvoiceStatus = 'draft' | 'sent' | 'partially_paid' | 'paid' | 'over
 export type PaymentMethod = 'mpesa' | 'bank_transfer' | 'credit_card' | 'check' | 'wire' | 'cash';
 
 export type PortalMode = 'client' | 'admin';
-export type AppSection = 'overview' | 'bookings' | 'clients' | 'invoices' | 'payments';
-export type ClientSection = 'browse' | 'my_bookings' | 'my_billing';
+export type AppSection = 'overview' | 'bookings' | 'clients' | 'invoices' | 'payments' | 'gmail';
+export type ClientSection = 'browse' | 'my_bookings' | 'my_billing' | 'gmail';
 export type UserRole = 'client' | 'admin';
 export type PeriodFilter = 'all' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+export interface GmailComposePrefill {
+  to: string;
+  subject: string;
+  body: string;
+  key: number;
+}
 
 export interface Venue {
   id: string;
