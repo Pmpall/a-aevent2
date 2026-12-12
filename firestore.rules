@@ -1,0 +1,430 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(ownerId) {
+      return isVerifiedUser() && ownerId == request.auth.uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'murayaalex089@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidTimeString(val) {
+      return val is string && val.size() == 5 && val.matches('^[0-9]{2}:[0-9]{2}$');
+    }
+
+    // --- User Account Validation ---
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+        'id', 'uid', 'name', 'company', 'email', 'phone', 'billingAddress', 'role', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'uid', 'name', 'company', 'email', 'phone', 'billingAddress', 'role', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == userId
+      && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+      && data.uid == userId
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.company is string && data.company.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.phone is string && data.phone.size() <= 40
+      && data.billingAddress is string && data.billingAddress.size() <= 250
+      && data.role in ['client', 'admin']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Venue Validation ---
+    function isValidVenue(data, venueId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'location', 'capacity', 'hourlyRate', 'dayRate',
+        'amenities', 'status', 'imageUrl', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'location', 'capacity', 'hourlyRate', 'dayRate',
+        'amenities', 'status', 'imageUrl', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == venueId
+      && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.location is string && data.location.size() >= 1 && data.location.size() <= 160
+      && data.capacity is number && data.capacity >= 1 && data.capacity <= 100000
+      && data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 1000000
+      && data.dayRate is number && data.dayRate >= 0 && data.dayRate <= 10000000
+      && data.amenities is list && data.amenities.size() <= 12
+      && (data.amenities.size() == 0 || (data.amenities[0] is string && data.amenities[0].size() <= 60))
+      && data.status in ['available', 'maintenance']
+      && data.imageUrl is string && data.imageUrl.size() <= 500
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Client Validation (contains PII) ---
+    function isValidClient(data, clientId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'company', 'email', 'phone', 'billingAddress',
+        'notes', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'company', 'email', 'phone', 'billingAddress',
+        'notes', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == clientId
+      && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.company is string && data.company.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.phone is string && data.phone.size() <= 40
+      && data.billingAddress is string && data.billingAddress.size() <= 250
+      && data.notes is string && data.notes.size() <= 1000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Booking Validation ---
+    function isValidBooking(data, bookingId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'venueId', 'clientId', 'eventTitle', 'eventType',
+        'eventDate', 'startTime', 'endTime', 'guestCount', 'status', 'quotedTotal',
+        'notes', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'venueId', 'clientId', 'eventTitle', 'eventType',
+        'eventDate', 'startTime', 'endTime', 'guestCount', 'status', 'quotedTotal',
+        'notes', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == bookingId
+      && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+      && isValidId(data.venueId)
+      && isValidId(data.clientId)
+      && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 140
+      && data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 60
+      && isValidDateString(data.eventDate)
+      && isValidTimeString(data.startTime)
+      && isValidTimeString(data.endTime)
+      && data.guestCount is number && data.guestCount >= 1 && data.guestCount <= 100000
+      && data.status in ['pending', 'confirmed', 'completed', 'cancelled']
+      && data.quotedTotal is number && data.quotedTotal >= 0 && data.quotedTotal <= 100000000
+      && data.notes is string && data.notes.size() <= 1000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Availability Slot Validation (zero PII) ---
+    function isValidAvailability(data, slotId) {
+      return data.keys().hasAll([
+        'id', 'bookingId', 'ownerId', 'venueId', 'eventDate', 'startTime', 'endTime',
+        'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'bookingId', 'ownerId', 'venueId', 'eventDate', 'startTime', 'endTime',
+        'status', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == slotId
+      && isValidId(data.bookingId)
+      && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+      && isValidId(data.venueId)
+      && isValidDateString(data.eventDate)
+      && isValidTimeString(data.startTime)
+      && isValidTimeString(data.endTime)
+      && data.status in ['pending', 'confirmed', 'completed', 'cancelled']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Invoice Validation ---
+    function isValidInvoice(data, invoiceId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'invoiceNumber', 'bookingId', 'clientId', 'issueDate',
+        'dueDate', 'lineItems', 'taxRate', 'discount', 'subtotal', 'taxAmount',
+        'totalAmount', 'amountPaid', 'balanceDue', 'status', 'notes', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'invoiceNumber', 'bookingId', 'clientId', 'issueDate',
+        'dueDate', 'lineItems', 'taxRate', 'discount', 'subtotal', 'taxAmount',
+        'totalAmount', 'amountPaid', 'balanceDue', 'status', 'notes', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == invoiceId
+      && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+      && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40
+      && data.bookingId is string && data.bookingId.size() <= 128
+      && (data.bookingId == '' || isValidId(data.bookingId))
+      && isValidId(data.clientId)
+      && isValidDateString(data.issueDate)
+      && isValidDateString(data.dueDate)
+      && data.lineItems is list && data.lineItems.size() >= 1 && data.lineItems.size() <= 30
+      && data.lineItems[0] is map
+      && data.lineItems[0].keys().hasAll(['id', 'description', 'quantity', 'unitPrice'])
+      && data.lineItems[0].keys().hasOnly(['id', 'description', 'quantity', 'unitPrice'])
+      && data.lineItems[0].id is string && data.lineItems[0].id.size() >= 1 && data.lineItems[0].id.size() <= 64
+      && data.lineItems[0].description is string && data.lineItems[0].description.size() >= 1 && data.lineItems[0].description.size() <= 200
+      && data.lineItems[0].quantity is number && data.lineItems[0].quantity >= 0
+      && data.lineItems[0].unitPrice is number && data.lineItems[0].unitPrice >= 0
+      && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100
+      && data.discount is number && data.discount >= 0 && data.discount <= 100000000
+      && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000
+      && data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 100000000
+      && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000
+      && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 100000000
+      && data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 100000000
+      && data.status in ['draft', 'sent', 'partially_paid', 'paid', 'overdue', 'void']
+      && data.notes is string && data.notes.size() <= 1000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Payment Validation ---
+    function isValidPayment(data, paymentId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'invoiceId', 'clientId', 'amount', 'paymentDate',
+        'method', 'reference', 'notes', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'invoiceId', 'clientId', 'amount', 'paymentDate',
+        'paymentTime', 'method', 'reference', 'notes', 'createdAt'
+      ])
+      && isValidId(data.id)
+      && data.id == paymentId
+      && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+      && isValidId(data.invoiceId)
+      && isValidId(data.clientId)
+      && data.amount is number && data.amount > 0 && data.amount <= 100000000
+      && isValidDateString(data.paymentDate)
+      && (!('paymentTime' in data) || isValidTimeString(data.paymentTime))
+      && data.method in ['mpesa', 'bank_transfer', 'credit_card', 'check', 'wire', 'cash']
+      && data.reference is string && data.reference.size() <= 80
+      && data.notes is string && data.notes.size() <= 500
+      && data.createdAt is timestamp;
+    }
+
+    // --- Admins Lookup (read-only for self-verification) ---
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && adminId == request.auth.uid;
+      allow list, write: if false;
+    }
+
+    // --- User Accounts (PII isolated + anti-privilege escalation) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && userId == request.auth.uid
+        && (incoming().role == 'client' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && (isAdmin() || (isOwner(userId) && incoming().role == existing().role))
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'company', 'email', 'phone', 'billingAddress', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // --- Venues (publicly browseable catalog, admin-managed) ---
+    match /venues/{venueId} {
+      allow get: if isValidId(venueId);
+      allow list: if true;
+      allow create: if isVerifiedUser()
+        && isValidId(venueId)
+        && isValidVenue(incoming(), venueId)
+        && isAdmin()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(venueId)
+        && isValidVenue(incoming(), venueId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'location', 'capacity', 'hourlyRate', 'dayRate', 'amenities', 'status', 'imageUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(venueId) && isAdmin();
+    }
+
+    // --- Clients (PII isolated strictly to owning client or admin) ---
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(clientId)
+        && isValidClient(incoming(), clientId)
+        && (isAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(clientId)
+        && isValidClient(incoming(), clientId)
+        && (isAdmin() || isOwner(existing().ownerId))
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'company', 'email', 'phone', 'billingAddress', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(clientId) && isAdmin();
+    }
+
+    // --- Bookings ---
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(bookingId)
+        && isValidBooking(incoming(), bookingId)
+        && (isAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/venues/$(incoming().venueId))
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && (isAdmin() || get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.ownerId == request.auth.uid);
+      allow update: if isVerifiedUser()
+        && isValidId(bookingId)
+        && isValidBooking(incoming(), bookingId)
+        && (isAdmin() || isOwner(existing().ownerId))
+        && (isAdmin() || existing().status != 'cancelled')
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/venues/$(incoming().venueId))
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isValidId(bookingId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    // --- Availability (Non-PII double-booking schedule) ---
+    match /availability/{slotId} {
+      allow get: if isValidId(slotId);
+      allow list: if true;
+      allow create: if isVerifiedUser()
+        && isValidId(slotId)
+        && isValidAvailability(incoming(), slotId)
+        && (isAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(slotId)
+        && isValidAvailability(incoming(), slotId)
+        && (isAdmin() || isOwner(existing().ownerId))
+        && incoming().id == existing().id
+        && incoming().bookingId == existing().bookingId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'venueId', 'eventDate', 'startTime', 'endTime', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(slotId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    // --- Invoices ---
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming(), invoiceId)
+        && (isAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && (isAdmin() || get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.ownerId == request.auth.uid)
+        && (incoming().bookingId == '' || exists(/databases/$(database)/documents/bookings/$(incoming().bookingId)));
+      allow update: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming(), invoiceId)
+        && (isAdmin() || isOwner(existing().ownerId))
+        && existing().status != 'void'
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && (
+          // Admin editing invoice details
+          (isAdmin() && existing().status != 'paid' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'bookingId', 'clientId', 'issueDate', 'dueDate', 'lineItems', 'taxRate',
+            'discount', 'subtotal', 'taxAmount', 'totalAmount', 'balanceDue', 'status', 'notes', 'updatedAt'
+          ])) ||
+          // Payment balance rollup (allowed for owning client paying invoice or admin)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'amountPaid', 'balanceDue', 'status', 'updatedAt'
+          ]) ||
+          // Admin status transition
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(invoiceId) && isAdmin();
+    }
+
+    // --- Payments ---
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidPayment(incoming(), paymentId)
+        && (isAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/invoices/$(incoming().invoiceId))
+        && (isAdmin() || get(/databases/$(database)/documents/invoices/$(incoming().invoiceId)).data.ownerId == request.auth.uid)
+        && get(/databases/$(database)/documents/invoices/$(incoming().invoiceId)).data.status != 'void'
+        && get(/databases/$(database)/documents/invoices/$(incoming().invoiceId)).data.clientId == incoming().clientId;
+      allow update: if false;
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+  }
+}

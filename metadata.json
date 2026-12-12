@@ -1,0 +1,6 @@
+{
+  "name": "Atrium Ledger",
+  "description": "Event management and billing system for seamless venue bookings, client invoicing, and payment tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
