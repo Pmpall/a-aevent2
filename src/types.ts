@@ -4,9 +4,12 @@ export type InvoiceStatus = 'draft' | 'sent' | 'partially_paid' | 'paid' | 'over
 export type PaymentMethod = 'mpesa' | 'bank_transfer' | 'credit_card' | 'check' | 'wire' | 'cash';
 
 export type PortalMode = 'client' | 'admin';
-export type AppSection = 'overview' | 'bookings' | 'clients' | 'invoices' | 'payments' | 'gmail';
+export type AppSection = 'overview' | 'bookings' | 'resources' | 'clients' | 'invoices' | 'payments' | 'gmail';
 export type ClientSection = 'browse' | 'my_bookings' | 'my_billing' | 'gmail';
 export type UserRole = 'client' | 'admin';
+export type StaffRole = 'administrator' | 'event_manager' | 'accounting_staff';
+export type ResourceCategory = 'vendor' | 'staff' | 'equipment';
+export type ResourceStatus = 'available' | 'maintenance' | 'unavailable';
 export type PeriodFilter = 'all' | 'daily' | 'weekly' | 'monthly' | 'yearly';
 
 export interface GmailComposePrefill {
@@ -47,6 +50,7 @@ export interface Client {
 export interface ClientAccount {
   id: string;
   clientId: string;
+  clerkUserId?: string | null;
   name: string;
   company: string;
   email: string;
@@ -68,6 +72,27 @@ export interface RegistrationVerificationChallenge {
   fallbackReason?: string;
 }
 
+export interface EventResource {
+  id: string;
+  name: string;
+  category: ResourceCategory;
+  specialty: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  totalQuantity: number;
+  unitRate: number;
+  status: ResourceStatus;
+  notes: string;
+}
+
+export interface BookingResourceAllocation {
+  resourceId: string;
+  resourceName: string;
+  category: ResourceCategory;
+  quantity: number;
+  unitRate: number;
+}
+
 export interface Booking {
   id: string;
   ownerId: string;
@@ -82,6 +107,7 @@ export interface Booking {
   status: BookingStatus;
   quotedTotal: number;
   notes: string;
+  allocations?: BookingResourceAllocation[];
   createdAt?: string;
   updatedAt?: string;
 }

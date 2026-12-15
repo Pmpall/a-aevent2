@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
-import type { Booking, BookingStatus, Client, Venue } from '../../types';
+import { AlertCircle, CheckCircle2, Package, X } from 'lucide-react';
+import type {
+  Booking,
+  BookingResourceAllocation,
+  BookingStatus,
+  Client,
+  EventResource,
+  ResourceCategory,
+  Venue,
+} from '../../types';
 import {
   calculateBookingQuote,
   findAvailableTimeSlots,
@@ -9,6 +17,11 @@ import {
   hasBookingConflict,
   timeToMinutes,
 } from '../../utils/billing';
+import {
+  calculateAllocationsTotal,
+  getAvailableResourceQuantity,
+  validateBookingAllocations,
+} from '../../utils/resources';
 
 interface BookingModalProps {
   open: boolean;
@@ -17,6 +30,7 @@ interface BookingModalProps {
   lockedClientId?: string;
   hideExistingEventTitles?: boolean;
   venues: Venue[];
+  resources?: EventResource[];
   clients: Client[];
   existingBookings: Booking[];
   onClose: () => void;
@@ -33,6 +47,7 @@ export function BookingModal({
   lockedClientId,
   hideExistingEventTitles = false,
   venues,
+  resources = [],
   clients,
   existingBookings,
   onClose,
@@ -47,6 +62,8 @@ export function BookingModal({
   const [endTime, setEndTime] = useState('22:00');
   const [guestCount, setGuestCount] = useState(100);
   const [status, setStatus] = useState<BookingStatus>('confirmed');
+  const [allocations, setAllocations] = useState<BookingResourceAllocation[]>([]);
+  const [resourceFilter, setResourceFilter] = useState<'all' | ResourceCategory>('all');
   const [quotedTotal, setQuotedTotal] = useState(0);
   const [quoteManuallyEdited, setQuoteManuallyEdited] = useState(false);
   const [notes, setNotes] = useState('');
@@ -66,6 +83,8 @@ export function BookingModal({
       setEndTime(booking.endTime);
       setGuestCount(booking.guestCount);
       setStatus(booking.status);
+      setAllocations(booking.allocations ? booking.allocations.map((a) => ({ ...a })) : []);
+      setResourceFilter('all');
       setQuotedTotal(booking.quotedTotal);
       setQuoteManuallyEdited(true);
       setNotes(booking.notes);
@@ -87,6 +106,8 @@ export function BookingModal({
       setEndTime('22:00');
       setGuestCount(Math.min(100, defaultVenue?.capacity ?? 100));
       setStatus(lockedClientId ? 'pending' : 'confirmed');
+      setAllocations([]);
+      setResourceFilter('all');
       setQuotedTotal(calculateBookingQuote(defaultVenue, '17:00', '22:00'));
       setQuoteManuallyEdited(false);
       setNotes('');
@@ -96,11 +117,13 @@ export function BookingModal({
   }, [open, booking, preselectedVenueId, lockedClientId, venues, clients]);
 
   const selectedVenue = venues.find((v) => v.id === venueId);
+  const allocationsTotal = calculateAllocationsTotal(allocations);
+  const venueQuote = calculateBookingQuote(selectedVenue, startTime, endTime);
 
   useEffect(() => {
     if (!open || quoteManuallyEdited) return;
-    setQuotedTotal(calculateBookingQuote(selectedVenue, startTime, endTime));
-  }, [open, selectedVenue, startTime, endTime, quoteManuallyEdited]);
+    setQuotedTotal(venueQuote + allocationsTotal);
+  }, [open, venueQuote, allocationsTotal, quoteManuallyEdited]);
 
   if (!open) return null;
 
@@ -139,6 +162,43 @@ export function BookingModal({
     : [];
 
   const capacityExceeded = selectedVenue && guestCount > selectedVenue.capacity;
+  const allocationCheck = validateBookingAllocations(
+    allocations,
+    resources,
+    {
+      id: booking?.id ?? 'new_booking_check',
+      eventDate,
+      startTime,
+      endTime,
+      status,
+    },
+    existingBookings
+  );
+
+  const setResourceQuantity = (resource: EventResource, nextQuantity: number) => {
+    const qty = Math.max(0, Math.round(nextQuantity));
+    setAllocations((prev) => {
+      const remaining = prev.filter((item) => item.resourceId !== resource.id);
+      if (qty <= 0) return remaining;
+      return [
+        ...remaining,
+        {
+          resourceId: resource.id,
+          resourceName: resource.name,
+          category: resource.category,
+          quantity: qty,
+          unitRate: resource.unitRate,
+        },
+      ];
+    });
+    if (booking) {
+      setQuoteManuallyEdited(false);
+    }
+  };
+
+  const visibleResources = resources.filter(
+    (r) => resourceFilter === 'all' || r.category === resourceFilter
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -164,6 +224,10 @@ export function BookingModal({
       setError(conflictCheck.reason || 'Schedule conflict detected.');
       return;
     }
+    if (!allocationCheck.valid) {
+      setError(allocationCheck.errors[0] || 'Resource allocation exceeds available stock.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -181,6 +245,7 @@ export function BookingModal({
           status,
           quotedTotal: Math.max(0, Number(quotedTotal) || 0),
           notes: notes.trim(),
+          allocations,
         },
         !booking && createDraftInvoice
       );
@@ -467,9 +532,23 @@ export function BookingModal({
             </div>
 
             <div>
-              <label htmlFor="bk-quote" className="block text-xs font-medium text-slate-700 mb-1">
-                Quoted Total (Ksh)
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label htmlFor="bk-quote" className="block text-xs font-medium text-slate-700">
+                  Quoted Total (Ksh)
+                </label>
+                {quoteManuallyEdited && !lockedClientId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuoteManuallyEdited(false);
+                      setQuotedTotal(venueQuote + allocationsTotal);
+                    }}
+                    className="text-[11px] font-medium text-blue-700 hover:text-blue-900"
+                  >
+                    Auto-calc
+                  </button>
+                )}
+              </div>
               <input
                 id="bk-quote"
                 type="number"
@@ -486,12 +565,141 @@ export function BookingModal({
                   lockedClientId ? 'bg-slate-50 text-slate-700' : ''
                 }`}
               />
+              {allocationsTotal > 0 && (
+                <p className="text-[11px] text-slate-500 mt-1 font-mono">
+                  Venue {formatCurrency(venueQuote)} + Resources {formatCurrency(allocationsTotal)}
+                </p>
+              )}
             </div>
           </div>
 
+          {resources.length > 0 && (
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Package className="w-3.5 h-3.5 text-slate-500" />
+                  <span className="text-xs font-semibold text-slate-800">
+                    Allocate Vendors, Staff &amp; Equipment
+                  </span>
+                  {allocations.length > 0 && (
+                    <span className="font-mono text-[11px] font-medium text-emerald-700">
+                      ({allocations.length} selected · {formatCurrency(allocationsTotal)})
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  {(['all', 'vendor', 'staff', 'equipment'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setResourceFilter(tab)}
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                        resourceFilter === tab
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:bg-slate-200/70'
+                      }`}
+                    >
+                      {tab === 'all'
+                        ? 'All'
+                        : tab === 'vendor'
+                        ? 'Vendors'
+                        : tab === 'staff'
+                        ? 'Staff'
+                        : 'Equipment'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {!allocationCheck.valid && (
+                <div className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs text-red-800 flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{allocationCheck.errors[0]}</span>
+                </div>
+              )}
+
+              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                {visibleResources.map((res) => {
+                  const currentAlloc = allocations.find((a) => a.resourceId === res.id);
+                  const qty = currentAlloc?.quantity ?? 0;
+                  const openStock = getAvailableResourceQuantity(
+                    res,
+                    { id: booking?.id, eventDate, startTime, endTime },
+                    existingBookings
+                  );
+                  const unavailable = res.status !== 'available' || (openStock === 0 && qty === 0);
+
+                  return (
+                    <div
+                      key={res.id}
+                      className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-slate-50/70"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-900 truncate">{res.name}</div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {res.specialty} ·{' '}
+                          <span className="font-mono text-slate-700">
+                            {formatCurrency(res.unitRate)}
+                          </span>{' '}
+                          ·{' '}
+                          <span
+                            className={
+                              res.status !== 'available'
+                                ? 'text-amber-700 font-medium'
+                                : openStock > 0
+                                ? 'text-emerald-700 font-medium'
+                                : 'text-red-700 font-medium'
+                            }
+                          >
+                            {res.status !== 'available'
+                              ? res.status
+                              : `${openStock} of ${res.totalQuantity} open`}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {res.totalQuantity === 1 ? (
+                          <button
+                            type="button"
+                            disabled={unavailable}
+                            onClick={() => setResourceQuantity(res, qty > 0 ? 0 : 1)}
+                            className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                              qty > 0
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {qty > 0 ? 'Assigned' : 'Assign'}
+                          </button>
+                        ) : (
+                          <>
+                            <label htmlFor={`alloc-qty-${res.id}`} className="sr-only">
+                              Quantity for {res.name}
+                            </label>
+                            <input
+                              id={`alloc-qty-${res.id}`}
+                              type="number"
+                              min={0}
+                              max={Math.max(qty, openStock)}
+                              disabled={unavailable}
+                              value={qty}
+                              onChange={(e) => setResourceQuantity(res, Number(e.target.value))}
+                              className="w-16 px-2 py-1 text-xs font-mono text-right border border-slate-200 rounded-md disabled:bg-slate-50"
+                            />
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div>
             <label htmlFor="bk-notes" className="block text-xs font-medium text-slate-700 mb-1">
-              Production & Staging Notes
+              Production &amp; Staging Notes
             </label>
             <textarea
               id="bk-notes"
@@ -531,7 +739,7 @@ export function BookingModal({
             </button>
             <button
               type="submit"
-              disabled={saving || conflictCheck.conflict || venueMaintenanceBlocked}
+              disabled={saving || conflictCheck.conflict || venueMaintenanceBlocked || !allocationCheck.valid}
               className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {saving ? 'Saving...' : booking ? 'Save Changes' : 'Confirm Booking'}

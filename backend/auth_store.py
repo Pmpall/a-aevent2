@@ -140,6 +140,19 @@ class AuthStore:
                 )
                 """
             )
+            cols = {
+                row["name"]
+                for row in cur.execute("PRAGMA table_info(client_users)").fetchall()
+            }
+            if "clerk_user_id" not in cols:
+                cur.execute("ALTER TABLE client_users ADD COLUMN clerk_user_id TEXT")
+            cur.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_client_users_clerk_user_id
+                ON client_users (clerk_user_id)
+                WHERE clerk_user_id IS NOT NULL
+                """
+            )
             self._conn.commit()
 
     def _seed_default_clients(self) -> None:
@@ -199,6 +212,7 @@ class AuthStore:
         return {
             "id": row["id"],
             "clientId": row["client_id"],
+            "clerkUserId": row["clerk_user_id"] if "clerk_user_id" in row.keys() else None,
             "name": row["name"],
             "company": row["company"],
             "email": row["email"],
@@ -509,3 +523,109 @@ class AuthStore:
                 "SELECT * FROM client_users WHERE verified = 1 ORDER BY created_at DESC"
             ).fetchall()
             return [self._row_to_account(r) for r in rows]
+
+    def get_clerk_account(self, clerk_user_id: str) -> dict[str, Any] | None:
+        clean_id = _sanitize(clerk_user_id, 128)
+        if not clean_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM client_users WHERE clerk_user_id = ? AND verified = 1",
+                (clean_id,),
+            ).fetchone()
+            return self._row_to_account(row) if row else None
+
+    def sync_clerk_user(self, clerk_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        clean_clerk_id = _sanitize(clerk_user_id, 128)
+        if not clean_clerk_id:
+            raise AuthError("Authenticated Clerk user ID is required.", 401)
+
+        email = _sanitize(payload.get("email"), 160).lower()
+        name = _sanitize(payload.get("name"), 120) or (email.split("@", 1)[0] if email else "Client")
+        company = _sanitize(payload.get("company"), 120)
+        phone = _sanitize(payload.get("phone"), 40)
+        billing_address = _sanitize(payload.get("billingAddress"), 250)
+
+        with self._lock:
+            by_clerk = self._conn.execute(
+                "SELECT * FROM client_users WHERE clerk_user_id = ?",
+                (clean_clerk_id,),
+            ).fetchone()
+
+            if by_clerk:
+                next_name = name or by_clerk["name"]
+                next_email = email or by_clerk["email"]
+                next_phone = phone or by_clerk["phone"]
+                next_company = company or by_clerk["company"]
+                next_address = billing_address or by_clerk["billing_address"]
+                self._conn.execute(
+                    """
+                    UPDATE client_users
+                    SET name = ?, email = ?, company = ?, phone = ?, billing_address = ?, verified = 1
+                    WHERE id = ?
+                    """,
+                    (next_name, next_email, next_company, next_phone, next_address, by_clerk["id"]),
+                )
+                self._conn.commit()
+                updated = self._conn.execute(
+                    "SELECT * FROM client_users WHERE id = ?",
+                    (by_clerk["id"],),
+                ).fetchone()
+                return {"ok": True, "account": self._row_to_account(updated)}
+
+            if email:
+                by_email = self._conn.execute(
+                    "SELECT * FROM client_users WHERE email = ?",
+                    (email,),
+                ).fetchone()
+                if by_email:
+                    self._conn.execute(
+                        """
+                        UPDATE client_users
+                        SET clerk_user_id = ?,
+                            name = COALESCE(NULLIF(?, ''), name),
+                            phone = COALESCE(NULLIF(?, ''), phone),
+                            verified = 1
+                        WHERE id = ?
+                        """,
+                        (clean_clerk_id, name, phone, by_email["id"]),
+                    )
+                    self._conn.commit()
+                    updated = self._conn.execute(
+                        "SELECT * FROM client_users WHERE id = ?",
+                        (by_email["id"],),
+                    ).fetchone()
+                    return {"ok": True, "account": self._row_to_account(updated)}
+
+            if not email:
+                email = f"{clean_clerk_id}@clerk.local"
+
+            acc_id = _create_id("acc")
+            cli_id = _create_id("cli")
+            self._conn.execute(
+                """
+                INSERT INTO client_users (
+                    id, client_id, clerk_user_id, name, company, email, phone, billing_address,
+                    password_hash, verified, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (
+                    acc_id,
+                    cli_id,
+                    clean_clerk_id,
+                    name,
+                    company,
+                    email,
+                    phone,
+                    billing_address,
+                    hash_password(secrets.token_urlsafe(24)),
+                    _now_iso(),
+                ),
+            )
+            self._conn.commit()
+            created = self._conn.execute(
+                "SELECT * FROM client_users WHERE id = ?",
+                (acc_id,),
+            ).fetchone()
+            return {"ok": True, "account": self._row_to_account(created)}
+

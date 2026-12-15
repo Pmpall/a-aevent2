@@ -1,4 +1,4 @@
-import type { Booking, Client, Invoice, Payment, Venue } from '../types';
+import type { Booking, Client, EventResource, Invoice, Payment, Venue } from '../types';
 
 export function buildSeedData(ownerId = 'demo_user') {
   const venues: Venue[] = [
@@ -192,6 +192,22 @@ export function buildSeedData(ownerId = 'demo_user') {
       status: 'confirmed',
       quotedTotal: 175000,
       notes: 'Requires valet staging by 15:30 and acoustic quartet power drop near north arch.',
+      allocations: [
+        {
+          resourceId: 'res_eq_pa',
+          resourceName: 'JBL Line-Array PA System',
+          category: 'equipment',
+          quantity: 1,
+          unitRate: 28000,
+        },
+        {
+          resourceId: 'res_st_valet',
+          resourceName: 'Kilimani Event Valet & Security Team',
+          category: 'staff',
+          quantity: 1,
+          unitRate: 15000,
+        },
+      ],
     },
     {
       id: 'bk_002',
@@ -222,6 +238,15 @@ export function buildSeedData(ownerId = 'demo_user') {
       status: 'pending',
       quotedTotal: 135000,
       notes: 'Awaiting 50% M-Pesa deposit to lock truss lighting package.',
+      allocations: [
+        {
+          resourceId: 'res_eq_truss',
+          resourceName: 'Stage Truss & LED Wash Rig',
+          category: 'equipment',
+          quantity: 1,
+          unitRate: 25000,
+        },
+      ],
     },
     {
       id: 'bk_004',
@@ -435,7 +460,122 @@ export function buildSeedData(ownerId = 'demo_user') {
     },
   ];
 
-  return { venues, clients, bookings, invoices, payments };
+  const resources: EventResource[] = [
+    {
+      id: 'res_vn_catering',
+      name: 'Nairobi Heritage Kitchens',
+      category: 'vendor',
+      specialty: 'Full-Service Catering & Banquets',
+      contactEmail: 'banquets@heritagekitchens.co.ke',
+      contactPhone: '+254 721 310 440',
+      totalQuantity: 2,
+      unitRate: 45000,
+      status: 'available',
+      notes: 'Handles Swahili, continental, and plated gala menus up to 350 guests.',
+    },
+    {
+      id: 'res_vn_florals',
+      name: 'Rift Valley Blooms & Decor',
+      category: 'vendor',
+      specialty: 'Floral Design & Stage Styling',
+      contactEmail: 'studio@riftblooms.co.ke',
+      contactPhone: '+254 718 902 115',
+      totalQuantity: 2,
+      unitRate: 32000,
+      status: 'available',
+      notes: 'Custom arches, table centerpieces, and botanical installations.',
+    },
+    {
+      id: 'res_vn_coastal_photo',
+      name: 'Pwani Lens Collective',
+      category: 'vendor',
+      specialty: 'Photography & 4K Livestreaming',
+      contactEmail: 'bookings@pwanilens.co.ke',
+      contactPhone: '+254 734 512 890',
+      totalQuantity: 2,
+      unitRate: 26000,
+      status: 'available',
+      notes: 'Covers Nairobi & Mombasa corporate conferences, galas, and weddings.',
+    },
+    {
+      id: 'res_st_coord',
+      name: 'Grace Wambui — Lead Coordinator',
+      category: 'staff',
+      specialty: 'Event Run-of-Show & VIP Protocol',
+      contactEmail: 'grace@amkevents.co.ke',
+      contactPhone: '+254 711 204 338',
+      totalQuantity: 1,
+      unitRate: 14000,
+      status: 'available',
+      notes: 'Senior floor director for conferences, charity dinners, and weddings.',
+    },
+    {
+      id: 'res_st_av',
+      name: 'Kevin Otieno — Senior AV Engineer',
+      category: 'staff',
+      specialty: 'Live Sound Mixing & Projection',
+      contactEmail: 'kevin@amkevents.co.ke',
+      contactPhone: '+254 723 884 190',
+      totalQuantity: 1,
+      unitRate: 12000,
+      status: 'available',
+      notes: 'On-site technician for wireless mics, stage trusses, and livestream feeds.',
+    },
+    {
+      id: 'res_st_valet',
+      name: 'Kilimani Event Valet & Security Team',
+      category: 'staff',
+      specialty: 'Guest Arrival, Valet & Crowd Safety',
+      contactEmail: 'ops@amkevents.co.ke',
+      contactPhone: '+254 700 412 650',
+      totalQuantity: 2,
+      unitRate: 15000,
+      status: 'available',
+      notes: '4 uniformed stewards and valet marshals per booking.',
+    },
+    {
+      id: 'res_eq_pa',
+      name: 'JBL Line-Array PA System',
+      category: 'equipment',
+      specialty: 'Audio & Wireless Mic Kit (4 Mics)',
+      totalQuantity: 3,
+      unitRate: 28000,
+      status: 'available',
+      notes: 'Includes digital mixer, 2 powered subwoofers, and 4 UHF handheld/lapel mics.',
+    },
+    {
+      id: 'res_eq_truss',
+      name: 'Stage Truss & LED Wash Rig',
+      category: 'equipment',
+      specialty: 'Architectural & Stage Lighting',
+      totalQuantity: 2,
+      unitRate: 25000,
+      status: 'available',
+      notes: '12 RGBWA LED uplights, truss span, and DMX lighting controller.',
+    },
+    {
+      id: 'res_eq_tent',
+      name: '100-Guest Clear-Span Marquee Tent',
+      category: 'equipment',
+      specialty: 'Outdoor Canopy & Chandelier Kit',
+      totalQuantity: 2,
+      unitRate: 38000,
+      status: 'available',
+      notes: 'Weatherproof clear-span canopy suited for garden lawns and coastal terraces.',
+    },
+    {
+      id: 'res_eq_generator',
+      name: '60kVA Silent Backup Generator',
+      category: 'equipment',
+      specialty: 'Event Power Redundancy',
+      totalQuantity: 2,
+      unitRate: 18500,
+      status: 'available',
+      notes: 'Includes fuel allowance and cabling for outdoor catering and AV rigs.',
+    },
+  ];
+
+  return { venues, clients, bookings, invoices, payments, resources };
 }
 
 export function buildSeedAccounts() {

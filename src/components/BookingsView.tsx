@@ -12,6 +12,7 @@ interface BookingsViewProps {
   clients: Client[];
   bookings: Booking[];
   invoices: Invoice[];
+  canCreateInvoice?: boolean;
   onNewBooking: (preselectedVenueId?: string) => void;
   onEditBooking: (booking: Booking) => void;
   onUpdateBookingStatus: (bookingId: string, status: BookingStatus) => void;
@@ -34,6 +35,7 @@ export function BookingsView({
   clients,
   bookings,
   invoices,
+  canCreateInvoice = true,
   onNewBooking,
   onEditBooking,
   onUpdateBookingStatus,
@@ -339,6 +341,11 @@ export function BookingsView({
                         <div className="font-medium text-slate-900">{booking.eventTitle}</div>
                         <div className="text-xs text-slate-500">
                           {booking.eventType} · {booking.guestCount} guests
+                          {booking.allocations && booking.allocations.length > 0
+                            ? ` · ${booking.allocations.length} resource${
+                                booking.allocations.length > 1 ? 's' : ''
+                              }`
+                            : ''}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
@@ -367,6 +374,7 @@ export function BookingsView({
                               {linkedInvoice.invoiceNumber}
                             </button>
                           ) : (
+                            canCreateInvoice &&
                             booking.status !== 'cancelled' && (
                               <button
                                 type="button"

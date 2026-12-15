@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  Loader2,
   Mail,
   Phone,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -54,7 +56,7 @@ export function PaymentModal({
 
   const [invoiceId, setInvoiceId] = useState('');
   const [amount, setAmount] = useState(0);
-  const [paymentDate, setPaymentDate] = useState('2026-12-11');
+  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [paymentTime, setPaymentTime] = useState(() => getCurrentTimeHHMM());
   const [method, setMethod] = useState<PaymentMethod>('mpesa');
   const [mpesaMode, setMpesaMode] = useState<MpesaMode>('stk_prompt');
@@ -65,8 +67,21 @@ export function PaymentModal({
   const [step, setStep] = useState<PaymentStep>('entry');
   const [completedPayment, setCompletedPayment] = useState<Payment | null>(null);
   const [completedInvoiceSnapshot, setCompletedInvoiceSnapshot] = useState<Invoice | null>(null);
+  const [darajaConfig, setDarajaConfig] = useState<{
+    configured: boolean;
+    environment: string;
+    shortcode: string;
+  } | null>(null);
+  const [stkLiveMode, setStkLiveMode] = useState(false);
+  const [darajaCheckoutId, setDarajaCheckoutId] = useState<string | null>(null);
+  const [darajaOutcome, setDarajaOutcome] = useState<'pending' | 'cancelled' | 'failed' | null>(null);
+  const [darajaStatusMessage, setDarajaStatusMessage] = useState<string | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const selectedInvoice = invoices.find((i) => i.id === invoiceId);
+  const phoneCheck = normalizeKenyanPhone(mpesaPhone);
 
   useEffect(() => {
     if (!open) return;
@@ -81,7 +96,7 @@ export function PaymentModal({
       setAmount(0);
       setMpesaPhone('');
     }
-    setPaymentDate('2026-12-11');
+    setPaymentDate(new Date().toISOString().slice(0, 10));
     setPaymentTime(getCurrentTimeHHMM());
     setMethod('mpesa');
     setMpesaMode('stk_prompt');
@@ -91,13 +106,33 @@ export function PaymentModal({
     setStep('entry');
     setCompletedPayment(null);
     setCompletedInvoiceSnapshot(null);
+    setStkLiveMode(false);
+    setDarajaCheckoutId(null);
+    setDarajaOutcome(null);
+    setDarajaStatusMessage(null);
+    setCheckingStatus(false);
     setError(null);
+
+    let cancelled = false;
+    void fetch('/api/mpesa/config', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg: { ok?: boolean; configured?: boolean; environment?: string; shortcode?: string } | null) => {
+        if (!cancelled && cfg?.ok) {
+          setDarajaConfig({
+            configured: Boolean(cfg.configured),
+            environment: cfg.environment || 'sandbox',
+            shortcode: cfg.shortcode || MPESA_PAYBILL_NUMBER,
+          });
+        }
+      })
+      .catch(() => {
+        // Keep fallback simulation state if config endpoint is unreachable
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [open, preselectedInvoice]);
-
-  if (!open) return null;
-
-  const selectedInvoice = invoices.find((i) => i.id === invoiceId);
-  const phoneCheck = normalizeKenyanPhone(mpesaPhone);
 
   const handleInvoiceChange = (nextId: string) => {
     setInvoiceId(nextId);
@@ -129,6 +164,175 @@ export function PaymentModal({
     return true;
   };
 
+  const persistPayment = useCallback(
+    async (finalRef: string, finalNotes: string, overrideTime?: string) => {
+      if (!selectedInvoice) return;
+      const resolvedTime = overrideTime || paymentTime || getCurrentTimeHHMM();
+      setSaving(true);
+      try {
+        const saved = await onSave({
+          invoiceId: selectedInvoice.id,
+          clientId: selectedInvoice.clientId,
+          amount,
+          paymentDate,
+          paymentTime: resolvedTime,
+          method,
+          reference: finalRef,
+          notes: finalNotes,
+        });
+
+        const updatedPaid = selectedInvoice.amountPaid + amount;
+        const updatedBalance = Math.max(0, selectedInvoice.balanceDue - amount);
+        setCompletedInvoiceSnapshot({
+          ...selectedInvoice,
+          amountPaid: updatedPaid,
+          balanceDue: updatedBalance,
+          status: updatedBalance <= 0.01 ? 'paid' : 'partially_paid',
+        });
+        setCompletedPayment(
+          saved || {
+            id: `pay_${Date.now()}`,
+            ownerId: selectedInvoice.ownerId,
+            invoiceId: selectedInvoice.id,
+            clientId: selectedInvoice.clientId,
+            amount,
+            paymentDate,
+            paymentTime: resolvedTime,
+            method,
+            reference: finalRef,
+            notes: finalNotes,
+          }
+        );
+        setStep('success');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to record payment.');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [selectedInvoice, paymentTime, onSave, amount, paymentDate, method]
+  );
+
+  const checkDarajaTransactionStatus = useCallback(async () => {
+    if (!darajaCheckoutId || !selectedInvoice || saving) return;
+    setCheckingStatus(true);
+    try {
+      const res = await fetch(
+        `/api/mpesa/status?checkoutRequestId=${encodeURIComponent(darajaCheckoutId)}`,
+        { cache: 'no-store' }
+      );
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        transaction?: {
+          status?: string;
+          mpesaReceipt?: string;
+          resultDesc?: string;
+        };
+      };
+      if (!res.ok || !payload.ok || !payload.transaction) {
+        if (payload.error) setError(payload.error);
+        return;
+      }
+
+      const tx = payload.transaction;
+      if (tx.status === 'completed') {
+        const receipt = tx.mpesaReceipt || darajaCheckoutId;
+        const darajaNote = [
+          `M-Pesa Daraja STK (${phoneCheck.display}, Shortcode ${darajaConfig?.shortcode || MPESA_PAYBILL_NUMBER})`,
+          notes.trim(),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        setDarajaCheckoutId(null);
+        setDarajaOutcome(null);
+        await persistPayment(receipt, darajaNote, getCurrentTimeHHMM());
+      } else if (tx.status === 'cancelled' || tx.status === 'failed') {
+        setDarajaCheckoutId(null);
+        setDarajaOutcome(tx.status === 'cancelled' ? 'cancelled' : 'failed');
+        const desc = tx.resultDesc || 'M-Pesa prompt was cancelled or timed out.';
+        setDarajaStatusMessage(desc);
+        setError(
+          darajaConfig?.environment !== 'production' &&
+            /timeout|not be reached|customer does not exist/i.test(desc)
+            ? `${desc} In Safaricom Sandbox (Shortcode ${darajaConfig?.shortcode || '174379'}), test numbers without a Daraja SIM toolkit session cannot approve the prompt—retry with a Daraja test number, enter a receipt code, or use Sandbox PIN Demo below.`
+            : desc
+        );
+      } else if (tx.resultDesc) {
+        setDarajaStatusMessage(tx.resultDesc);
+      }
+    } catch {
+      // Allow subsequent polling cycles to retry
+    } finally {
+      setCheckingStatus(false);
+    }
+  }, [darajaCheckoutId, selectedInvoice, saving, phoneCheck.display, darajaConfig?.shortcode, darajaConfig?.environment, notes, persistPayment]);
+
+  useEffect(() => {
+    if (!open || step !== 'stk_prompt' || !stkLiveMode || !darajaCheckoutId) return;
+    let cancelled = false;
+    let intervalId: number | null = null;
+    const starter = window.setTimeout(() => {
+      if (cancelled) return;
+      void checkDarajaTransactionStatus();
+      intervalId = window.setInterval(() => {
+        void checkDarajaTransactionStatus();
+      }, 4000);
+    }, 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(starter);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [open, step, stkLiveMode, darajaCheckoutId, checkDarajaTransactionStatus]);
+
+  if (!open) return null;
+
+  const sendDarajaStkPush = async () => {
+    if (!selectedInvoice || !phoneCheck.valid) return;
+    setError(null);
+    setSaving(true);
+    try {
+      const res = await fetch('/api/mpesa/stkpush', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({
+          phone: phoneCheck.msisdn,
+          amount,
+          invoiceId: selectedInvoice.id,
+          invoiceNumber: selectedInvoice.invoiceNumber,
+          clientId: selectedInvoice.clientId,
+          description: `Pay ${selectedInvoice.invoiceNumber}`,
+        }),
+      });
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        checkoutRequestId?: string;
+        customerMessage?: string;
+      };
+      if (!res.ok || !payload.ok || !payload.checkoutRequestId) {
+        setError(payload.error || 'Unable to initiate Safaricom Daraja STK Push.');
+        return;
+      }
+      setStkLiveMode(true);
+      setDarajaCheckoutId(payload.checkoutRequestId);
+      setDarajaOutcome('pending');
+      setDarajaStatusMessage(
+        payload.customerMessage || 'STK Push sent to your phone. Enter your M-Pesa PIN to approve.'
+      );
+      setStep('stk_prompt');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error calling M-Pesa Daraja service.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handlePrimarySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -141,6 +345,15 @@ export function PaymentModal({
         setError(phoneCheck.error || 'Enter a valid Kenyan M-Pesa phone number.');
         return;
       }
+
+      if (darajaConfig?.configured) {
+        await sendDarajaStkPush();
+        return;
+      }
+
+      setStkLiveMode(false);
+      setDarajaCheckoutId(null);
+      setDarajaOutcome(null);
       setStkPin('');
       setStep('stk_prompt');
       return;
@@ -159,6 +372,11 @@ export function PaymentModal({
     setError(null);
 
     if (!selectedInvoice) return;
+    if (stkLiveMode) {
+      await checkDarajaTransactionStatus();
+      return;
+    }
+
     if (stkPin.trim().length < 4) {
       setError('Enter your 4-digit M-Pesa PIN on the prompt to approve this payment.');
       return;
@@ -173,56 +391,6 @@ export function PaymentModal({
       .join(' · ');
 
     await persistPayment(generatedRef, stkNote, getCurrentTimeHHMM());
-  };
-
-  const persistPayment = async (
-    finalRef: string,
-    finalNotes: string,
-    overrideTime?: string
-  ) => {
-    if (!selectedInvoice) return;
-    const resolvedTime = overrideTime || paymentTime || getCurrentTimeHHMM();
-    setSaving(true);
-    try {
-      const saved = await onSave({
-        invoiceId: selectedInvoice.id,
-        clientId: selectedInvoice.clientId,
-        amount,
-        paymentDate,
-        paymentTime: resolvedTime,
-        method,
-        reference: finalRef,
-        notes: finalNotes,
-      });
-
-      const updatedPaid = selectedInvoice.amountPaid + amount;
-      const updatedBalance = Math.max(0, selectedInvoice.balanceDue - amount);
-      setCompletedInvoiceSnapshot({
-        ...selectedInvoice,
-        amountPaid: updatedPaid,
-        balanceDue: updatedBalance,
-        status: updatedBalance <= 0.01 ? 'paid' : 'partially_paid',
-      });
-      setCompletedPayment(
-        saved || {
-          id: `pay_${Date.now()}`,
-          ownerId: selectedInvoice.ownerId,
-          invoiceId: selectedInvoice.id,
-          clientId: selectedInvoice.clientId,
-          amount,
-          paymentDate,
-          paymentTime: resolvedTime,
-          method,
-          reference: finalRef,
-          notes: finalNotes,
-        }
-      );
-      setStep('success');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to record payment.');
-    } finally {
-      setSaving(false);
-    }
   };
 
   return (
@@ -434,9 +602,22 @@ export function PaymentModal({
 
                       {mpesaMode === 'stk_prompt' ? (
                         <div className="space-y-2">
-                          <label htmlFor="pay-mpesa-phone" className="block text-xs font-medium text-emerald-950">
-                            Client M-Pesa Phone Number
-                          </label>
+                          <div className="flex items-center justify-between gap-2">
+                            <label htmlFor="pay-mpesa-phone" className="block text-xs font-medium text-emerald-950">
+                              Client M-Pesa Phone Number
+                            </label>
+                            <span
+                              className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
+                                darajaConfig?.configured
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              {darajaConfig?.configured
+                                ? `Daraja ${darajaConfig.environment === 'production' ? 'Live' : 'Sandbox'}`
+                                : 'Simulation Fallback'}
+                            </span>
+                          </div>
                           <input
                             id="pay-mpesa-phone"
                             type="tel"
@@ -449,13 +630,20 @@ export function PaymentModal({
                           <p className="text-[11px] text-emerald-800">
                             {phoneCheck.valid ? (
                               <>
-                                STK push will prompt <span className="font-mono font-semibold">{phoneCheck.display}</span> for Paybill{' '}
-                                <span className="font-mono font-semibold">{MPESA_PAYBILL_NUMBER}</span>.
+                                STK push will prompt <span className="font-mono font-semibold">{phoneCheck.display}</span> for Shortcode{' '}
+                                <span className="font-mono font-semibold">
+                                  {darajaConfig?.configured ? darajaConfig.shortcode : MPESA_PAYBILL_NUMBER}
+                                </span>.
                               </>
                             ) : (
                               'Enter your Kenyan mobile number to receive an instant M-Pesa payment prompt.'
                             )}
                           </p>
+                          {darajaConfig && !darajaConfig.configured && (
+                            <p className="text-[11px] text-amber-800 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                              Add <span className="font-mono">MPESA_CONSUMER_KEY</span>, <span className="font-mono">MPESA_CONSUMER_SECRET</span>, and <span className="font-mono">MPESA_PASSKEY</span> in Secrets for live Safaricom Daraja STK Push.
+                            </p>
+                          )}
                         </div>
                       ) : (
                         <div>
@@ -584,8 +772,12 @@ export function PaymentModal({
                   </p>
                   <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-700/80 font-mono text-[11px] text-slate-300">
                     <div>
-                      <span className="text-slate-400 block">Paybill</span>
-                      <span className="text-white font-semibold">{MPESA_PAYBILL_NUMBER}</span>
+                      <span className="text-slate-400 block">Paybill / Shortcode</span>
+                      <span className="text-white font-semibold">
+                        {stkLiveMode && darajaConfig?.shortcode
+                          ? darajaConfig.shortcode
+                          : MPESA_PAYBILL_NUMBER}
+                      </span>
                     </div>
                     <div>
                       <span className="text-slate-400 block">Account</span>
@@ -594,26 +786,108 @@ export function PaymentModal({
                   </div>
                 </div>
 
-                <div>
-                  <label htmlFor="stk-pin" className="block text-xs font-medium text-slate-200 mb-1.5">
-                    Enter 4-digit M-Pesa PIN to Approve Prompt
-                  </label>
-                  <input
-                    id="stk-pin"
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={4}
-                    autoFocus
-                    required
-                    value={stkPin}
-                    onChange={(e) => setStkPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="••••"
-                    className="w-full px-3 py-2.5 text-center text-lg tracking-[0.5em] font-mono bg-slate-950 text-white border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                  />
-                  <p className="text-[11px] text-slate-400 mt-1.5">
-                    Simulated handset prompt for {phoneCheck.display} — enter any 4 digits (e.g. 1234) to complete.
-                  </p>
-                </div>
+                {stkLiveMode ? (
+                  <div className="space-y-3 bg-slate-950/70 border border-slate-800 rounded-xl p-4 text-xs">
+                    <div
+                      className={`flex items-center gap-2 font-medium ${
+                        darajaCheckoutId ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {darajaCheckoutId ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      ) : (
+                        <Smartphone className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {darajaCheckoutId
+                          ? 'Waiting for M-Pesa PIN confirmation on your handset...'
+                          : darajaOutcome === 'cancelled'
+                          ? 'Prompt cancelled on handset'
+                          : 'STK prompt timed out or unreachable'}
+                      </span>
+                    </div>
+                    {darajaStatusMessage && (
+                      <p className="text-slate-300 leading-relaxed">{darajaStatusMessage}</p>
+                    )}
+                    {darajaCheckoutId && (
+                      <p className="text-[11px] font-mono text-slate-400 break-all">
+                        CheckoutRequestID: {darajaCheckoutId}
+                      </p>
+                    )}
+                    {darajaConfig?.environment !== 'production' && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {!darajaCheckoutId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setError(null);
+                              setDarajaCheckoutId(null);
+                              setDarajaOutcome(null);
+                              setStkLiveMode(false);
+                              setMpesaMode('manual_code');
+                              setStep('entry');
+                            }}
+                            className="px-3 py-1.5 text-[11px] font-medium bg-slate-800 text-slate-100 border border-slate-700 rounded-lg hover:bg-slate-700"
+                          >
+                            Enter M-Pesa Code
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setStkLiveMode(false);
+                            setDarajaCheckoutId(null);
+                            setDarajaOutcome(null);
+                            setStkPin('');
+                          }}
+                          className="px-3 py-1.5 text-[11px] font-medium bg-emerald-900/60 text-emerald-200 border border-emerald-700/60 rounded-lg hover:bg-emerald-800/70"
+                        >
+                          Use Sandbox PIN Demo
+                        </button>
+                      </div>
+                    )}
+                    {darajaConfig?.environment === 'production' && !darajaCheckoutId && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setDarajaCheckoutId(null);
+                            setDarajaOutcome(null);
+                            setStkLiveMode(false);
+                            setMpesaMode('manual_code');
+                            setStep('entry');
+                          }}
+                          className="px-3 py-1.5 text-[11px] font-medium bg-slate-800 text-slate-100 border border-slate-700 rounded-lg hover:bg-slate-700"
+                        >
+                          Enter M-Pesa Code
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <label htmlFor="stk-pin" className="block text-xs font-medium text-slate-200 mb-1.5">
+                      Enter 4-digit M-Pesa PIN to Approve Prompt
+                    </label>
+                    <input
+                      id="stk-pin"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      autoFocus
+                      required
+                      value={stkPin}
+                      onChange={(e) => setStkPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                      className="w-full px-3 py-2.5 text-center text-lg tracking-[0.5em] font-mono bg-slate-950 text-white border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1.5">
+                      Simulated handset prompt for {phoneCheck.display} — enter any 4 digits (e.g. 1234) to complete.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-3">
@@ -621,19 +895,42 @@ export function PaymentModal({
                   type="button"
                   onClick={() => {
                     setError(null);
+                    setDarajaCheckoutId(null);
+                    setDarajaOutcome(null);
                     setStep('entry');
                   }}
                   className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
                 >
                   Change Number
                 </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="flex-1 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors"
-                >
-                  {saving ? 'Confirming M-Pesa...' : 'Approve & Complete Payment'}
-                </button>
+                {stkLiveMode && !darajaCheckoutId ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void sendDarajaStkPush()}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${saving ? 'animate-spin' : ''}`} />
+                    {saving ? 'Resending Prompt...' : 'Retry STK Prompt'}
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={saving || checkingStatus}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors"
+                  >
+                    {stkLiveMode ? (
+                      <>
+                        <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? 'animate-spin' : ''}`} />
+                        {checkingStatus ? 'Checking Safaricom...' : 'Check Payment Status'}
+                      </>
+                    ) : saving ? (
+                      'Confirming M-Pesa...'
+                    ) : (
+                      'Approve & Complete Payment'
+                    )}
+                  </button>
+                )}
               </div>
             </motion.form>
           )}

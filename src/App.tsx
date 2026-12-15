@@ -11,6 +11,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  Package,
   Phone,
   Plus,
   Receipt,
@@ -22,6 +23,11 @@ import {
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AdminAuthGate } from './components/AdminAuthGate';
 import { BookingsView } from './components/BookingsView';
+import {
+  ClerkAwareSignOutButton,
+  ClerkHeaderAuthControls,
+  ClerkSessionBridge,
+} from './components/ClerkAuthControls';
 import { ClientPortalView } from './components/ClientPortalView';
 import { ClientsView } from './components/ClientsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -33,13 +39,17 @@ import { ClientModal } from './components/modals/ClientModal';
 import { InvoiceModal } from './components/modals/InvoiceModal';
 import { InvoicePreviewModal } from './components/modals/InvoicePreviewModal';
 import { PaymentModal } from './components/modals/PaymentModal';
+import { ResourceModal } from './components/modals/ResourceModal';
 import { VenueModal } from './components/modals/VenueModal';
 import { OverviewView } from './components/OverviewView';
 import { PaymentsView } from './components/PaymentsView';
+import { ResourcesView } from './components/ResourcesView';
 import {
+  ACCOUNTING_STAFF_EMAIL,
   ADMIN_PRIMARY_EMAIL,
   CUSTOMER_SERVICE_EMAIL,
   CUSTOMER_SERVICE_PHONE,
+  EVENT_MANAGER_EMAIL,
 } from './constants/support';
 import { useEventBillingStore } from './hooks/useEventBillingStore';
 import type {
@@ -48,18 +58,28 @@ import type {
   Client,
   ClientAccount,
   ClientSection,
+  EventResource,
   GmailComposePrefill,
   Invoice,
   Payment,
   PortalMode,
+  ResourceCategory,
   Venue,
 } from './types';
 import { formatCurrency } from './utils/billing';
 import { downloadPaymentReceiptPdf } from './utils/pdfExport';
+import {
+  canAccessAdminSection,
+  canManageBillingAndPayments,
+  canManageBookingsAndVenues,
+  canManageResources,
+  STAFF_ROLE_LABELS,
+} from './utils/rbac';
 
 const ADMIN_NAV_ITEMS: { id: AppSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'bookings', label: 'Venues & Bookings', icon: Calendar },
+  { id: 'resources', label: 'Vendors & Resources', icon: Package },
   { id: 'clients', label: 'Clients', icon: Users },
   { id: 'invoices', label: 'Invoices', icon: FileText },
   { id: 'payments', label: 'Payments', icon: CreditCard },
@@ -76,6 +96,7 @@ const CLIENT_NAV_ITEMS: { id: ClientSection; label: string; icon: typeof Buildin
 const ADMIN_SECTION_TITLES: Record<AppSection, string> = {
   overview: 'Admin Overview',
   bookings: 'Venues & Bookings',
+  resources: 'Vendors, Staff & Equipment',
   clients: 'Clients',
   invoices: 'Invoices',
   payments: 'Payments',
@@ -89,12 +110,29 @@ const CLIENT_SECTION_TITLES: Record<ClientSection, string> = {
   gmail: 'Gmail Inbox & Support',
 };
 
-function AtriumWorkspace() {
+function AtriumWorkspace({
+  clerkEnabled,
+  clerkKeyInvalid,
+}: {
+  clerkEnabled: boolean;
+  clerkKeyInvalid: boolean;
+}) {
   const store = useEventBillingStore();
   const [portal, setPortal] = useState<PortalMode>('client');
   const [adminSection, setAdminSection] = useState<AppSection>('overview');
   const [clientSection, setClientSection] = useState<ClientSection>('browse');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const handleClerkSynced = useCallback(
+    (account: ClientAccount) => {
+      store.applyClerkAccount(account);
+    },
+    [store]
+  );
+
+  const handleClerkSignedOut = useCallback(() => {
+    store.applyClerkAccount(null);
+  }, [store]);
 
   // Toast feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -124,6 +162,10 @@ function AtriumWorkspace() {
   const [venueModalOpen, setVenueModalOpen] = useState(false);
   const [editingVenue, setEditingVenue] = useState<Venue | null>(null);
 
+  const [resourceModalOpen, setResourceModalOpen] = useState(false);
+  const [editingResource, setEditingResource] = useState<EventResource | null>(null);
+  const [resourceDefaultCategory, setResourceDefaultCategory] = useState<ResourceCategory>('vendor');
+
   const [clientModalOpen, setClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
 
@@ -140,11 +182,18 @@ function AtriumWorkspace() {
   const [gmailComposePrefill, setGmailComposePrefill] = useState<GmailComposePrefill | null>(null);
 
   useEffect(() => {
+    if (store.adminAuthorized && !canAccessAdminSection(store.adminRole, adminSection)) {
+      setAdminSection('overview');
+    }
+  }, [store.adminAuthorized, store.adminRole, adminSection]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setAuthModalOpen(false);
         setBookingModalOpen(false);
         setVenueModalOpen(false);
+        setResourceModalOpen(false);
         setClientModalOpen(false);
         setInvoiceModalOpen(false);
         setPreviewInvoiceId(null);
@@ -348,8 +397,7 @@ function AtriumWorkspace() {
 
     switch (adminSection) {
       case 'overview':
-      case 'bookings':
-        return (
+        return canManageBookingsAndVenues(store.adminRole) ? (
           <button
             type="button"
             onClick={() => openAdminNewBooking()}
@@ -358,7 +406,42 @@ function AtriumWorkspace() {
             <Plus className="w-3.5 h-3.5" />
             New Booking
           </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openRecordPayment(undefined, false)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Record Payment
+          </button>
         );
+      case 'bookings':
+        return canManageBookingsAndVenues(store.adminRole) ? (
+          <button
+            type="button"
+            onClick={() => openAdminNewBooking()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            New Booking
+          </button>
+        ) : null;
+      case 'resources':
+        return canManageResources(store.adminRole) ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingResource(null);
+              setResourceDefaultCategory('vendor');
+              setResourceModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Resource
+          </button>
+        ) : null;
       case 'clients':
         return (
           <button
@@ -374,7 +457,7 @@ function AtriumWorkspace() {
           </button>
         );
       case 'invoices':
-        return (
+        return canManageBillingAndPayments(store.adminRole) ? (
           <button
             type="button"
             onClick={() => openNewInvoice()}
@@ -383,9 +466,9 @@ function AtriumWorkspace() {
             <Plus className="w-3.5 h-3.5" />
             New Invoice
           </button>
-        );
+        ) : null;
       case 'payments':
-        return (
+        return canManageBillingAndPayments(store.adminRole) ? (
           <button
             type="button"
             onClick={() => openRecordPayment(undefined, false)}
@@ -394,9 +477,9 @@ function AtriumWorkspace() {
             <Plus className="w-3.5 h-3.5" />
             Record Payment
           </button>
-        );
+        ) : null;
       case 'gmail':
-        return (
+        return canManageBillingAndPayments(store.adminRole) ? (
           <button
             type="button"
             onClick={() => openNewInvoice()}
@@ -405,7 +488,7 @@ function AtriumWorkspace() {
             <Plus className="w-3.5 h-3.5" />
             New Invoice
           </button>
-        );
+        ) : null;
     }
   };
 
@@ -496,14 +579,20 @@ function AtriumWorkspace() {
             })
           : ADMIN_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
-              const active = store.adminAuthorized && adminSection === item.id;
+              const allowed = store.adminAuthorized && canAccessAdminSection(store.adminRole, item.id);
+              const active = allowed && adminSection === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  disabled={!store.adminAuthorized}
+                  disabled={!allowed}
+                  title={
+                    store.adminAuthorized && !allowed
+                      ? `Restricted for ${STAFF_ROLE_LABELS[store.adminRole]}`
+                      : undefined
+                  }
                   onClick={() => {
-                    if (!store.adminAuthorized) return;
+                    if (!allowed) return;
                     setAdminSection(item.id);
                     setMobileMenuOpen(false);
                   }}
@@ -518,7 +607,7 @@ function AtriumWorkspace() {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
                   </span>
-                  {!store.adminAuthorized && <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                  {!allowed && <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
                 </button>
               );
             })}
@@ -556,24 +645,39 @@ function AtriumWorkspace() {
                 </p>
                 <p className="text-slate-500 truncate">{store.currentClientAccount.email}</p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  store.signOutClientAccount();
-                  setWelcomeAccount(null);
-                  showToast('Signed out of Client Portal.');
-                }}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign Out
-              </button>
+              {clerkEnabled ? (
+                <ClerkAwareSignOutButton
+                  onSignOutLocal={async () => {
+                    await store.signOutClientAccount();
+                    setWelcomeAccount(null);
+                    showToast('Signed out of Client Portal.');
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    store.signOutClientAccount();
+                    setWelcomeAccount(null);
+                    showToast('Signed out of Client Portal.');
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign Out
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-2">
               <p className="text-xs text-slate-500">
                 Sign in or create an account to book venues, view invoices, and manage payments.
               </p>
+              {clerkKeyInvalid && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 leading-relaxed">
+                  Clerk key format check: set <span className="font-mono">VITE_CLERK_PUBLISHABLE_KEY</span> to your <span className="font-mono">pk_test_...</span> or <span className="font-mono">pk_live_...</span> key from Clerk Dashboard.
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -592,11 +696,16 @@ function AtriumWorkspace() {
               <div className="flex items-center gap-1.5 font-medium text-slate-900">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                 <span className="truncate">
-                  {store.user?.displayName || 'Authorized Admin'}
+                  {store.user?.displayName || STAFF_ROLE_LABELS[store.adminRole]}
                 </span>
               </div>
               <p className="text-slate-500 truncate">
-                {store.user?.email || ADMIN_PRIMARY_EMAIL}
+                {store.user?.email ||
+                  (store.adminRole === 'event_manager'
+                    ? EVENT_MANAGER_EMAIL
+                    : store.adminRole === 'accounting_staff'
+                    ? ACCOUNTING_STAFF_EMAIL
+                    : ADMIN_PRIMARY_EMAIL)}
               </p>
             </div>
             {store.isCloudMode && store.venues.length === 0 && !store.loading && (
@@ -610,12 +719,12 @@ function AtriumWorkspace() {
                 {store.seedingCloud ? 'Loading Venues...' : 'Load Sample Venues'}
               </button>
             )}
-            {!store.isCloudMode && (
+            {!store.isCloudMode && store.adminRole === 'administrator' && (
               <button
                 type="button"
                 onClick={() => {
                   store.resetDemoWorkspace();
-                  showToast('Sample Kenyan venue data restored.');
+                  showToast('Sample Kenyan venue & resource data restored.');
                 }}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 transition-colors"
               >
@@ -702,9 +811,17 @@ function AtriumWorkspace() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            {clerkEnabled && <ClerkHeaderAuthControls />}
             {renderPrimaryCta()}
           </div>
         </header>
+
+        {clerkEnabled && (
+          <ClerkSessionBridge
+            onAccountSynced={handleClerkSynced}
+            onSignedOut={handleClerkSignedOut}
+          />
+        )}
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {store.loading ? (
@@ -794,6 +911,8 @@ function AtriumWorkspace() {
                         invoices={store.invoices}
                         payments={store.payments}
                         activities={store.activities}
+                        canManageBookings={canManageBookingsAndVenues(store.adminRole)}
+                        canManageBilling={canManageBillingAndPayments(store.adminRole)}
                         onNavigate={setAdminSection}
                         onCreateInvoiceFromBooking={(booking) => openNewInvoice({ booking })}
                         onPreviewInvoice={(inv) => setPreviewInvoiceId(inv.id)}
@@ -801,12 +920,13 @@ function AtriumWorkspace() {
                       />
                     )}
 
-                    {adminSection === 'bookings' && (
+                    {adminSection === 'bookings' && canManageBookingsAndVenues(store.adminRole) && (
                       <BookingsView
                         venues={store.venues}
                         clients={store.clients}
                         bookings={store.bookings}
                         invoices={store.invoices}
+                        canCreateInvoice={canManageBillingAndPayments(store.adminRole)}
                         onNewBooking={openAdminNewBooking}
                         onEditBooking={openEditBooking}
                         onUpdateBookingStatus={store.updateBookingStatus}
@@ -819,6 +939,27 @@ function AtriumWorkspace() {
                         onEditVenue={(venue) => {
                           setEditingVenue(venue);
                           setVenueModalOpen(true);
+                        }}
+                      />
+                    )}
+
+                    {adminSection === 'resources' && canManageResources(store.adminRole) && (
+                      <ResourcesView
+                        resources={store.resources}
+                        bookings={store.bookings}
+                        canManage={canManageResources(store.adminRole)}
+                        onNewResource={(defaultCategory) => {
+                          setEditingResource(null);
+                          setResourceDefaultCategory(defaultCategory ?? 'vendor');
+                          setResourceModalOpen(true);
+                        }}
+                        onEditResource={(res) => {
+                          setEditingResource(res);
+                          setResourceModalOpen(true);
+                        }}
+                        onDeleteResource={async (id) => {
+                          await store.deleteResource(id);
+                          showToast('Resource removed from inventory.');
                         }}
                       />
                     )}
@@ -841,7 +982,7 @@ function AtriumWorkspace() {
                       />
                     )}
 
-                    {adminSection === 'invoices' && (
+                    {adminSection === 'invoices' && canManageBillingAndPayments(store.adminRole) && (
                       <InvoicesView
                         invoices={store.invoices}
                         clients={store.clients}
@@ -857,7 +998,7 @@ function AtriumWorkspace() {
                       />
                     )}
 
-                    {adminSection === 'payments' && (
+                    {adminSection === 'payments' && canManageBillingAndPayments(store.adminRole) && (
                       <PaymentsView
                         payments={store.payments}
                         invoices={store.invoices}
@@ -976,6 +1117,7 @@ function AtriumWorkspace() {
         lockedClientId={bookingClientPortalMode ? store.currentClientAccount?.clientId : undefined}
         hideExistingEventTitles={bookingClientPortalMode}
         venues={store.venues}
+        resources={store.resources}
         clients={store.clients}
         existingBookings={store.conflictScheduleBookings}
         onClose={() => setBookingModalOpen(false)}
@@ -989,6 +1131,17 @@ function AtriumWorkspace() {
         onSave={async (payload) => {
           await store.saveVenue(payload);
           showToast(`Venue "${payload.name}" saved.`);
+        }}
+      />
+
+      <ResourceModal
+        open={resourceModalOpen}
+        resource={editingResource}
+        defaultCategory={resourceDefaultCategory}
+        onClose={() => setResourceModalOpen(false)}
+        onSave={async (payload) => {
+          await store.saveResource(payload);
+          showToast(`Resource "${payload.name}" saved.`);
         }}
       />
 
@@ -1055,11 +1208,17 @@ function AtriumWorkspace() {
   );
 }
 
-export default function App() {
+export default function App({
+  clerkEnabled = false,
+  clerkKeyInvalid = false,
+}: {
+  clerkEnabled?: boolean;
+  clerkKeyInvalid?: boolean;
+}) {
   return (
     <MotionConfig reducedMotion="user">
       <ErrorBoundary>
-        <AtriumWorkspace />
+        <AtriumWorkspace clerkEnabled={clerkEnabled} clerkKeyInvalid={clerkKeyInvalid} />
       </ErrorBoundary>
     </MotionConfig>
   );

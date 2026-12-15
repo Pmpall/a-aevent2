@@ -23,6 +23,8 @@ interface OverviewViewProps {
   invoices: Invoice[];
   payments: Payment[];
   activities: AutomatedActivityEvent[];
+  canManageBookings?: boolean;
+  canManageBilling?: boolean;
   onNavigate: (section: AppSection) => void;
   onCreateInvoiceFromBooking: (booking: Booking) => void;
   onPreviewInvoice: (invoice: Invoice) => void;
@@ -36,6 +38,8 @@ export function OverviewView({
   invoices,
   payments,
   activities,
+  canManageBookings = true,
+  canManageBilling = true,
   onNavigate,
   onCreateInvoiceFromBooking,
   onPreviewInvoice,
@@ -156,14 +160,16 @@ export function OverviewView({
               <h2 className="text-sm font-semibold text-slate-900">Upcoming Venue Schedule</h2>
               <p className="text-xs text-slate-500 mt-0.5">Confirmed and pending reservations by date</p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('bookings')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap shrink-0"
-            >
-              View all bookings
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {canManageBookings && (
+              <button
+                type="button"
+                onClick={() => onNavigate('bookings')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap shrink-0"
+              >
+                View all bookings
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {upcomingBookings.length === 0 ? (
@@ -225,7 +231,7 @@ export function OverviewView({
                               >
                                 View Invoice
                               </button>
-                            ) : (
+                            ) : canManageBilling ? (
                               <button
                                 type="button"
                                 onClick={() => onCreateInvoiceFromBooking(booking)}
@@ -234,6 +240,8 @@ export function OverviewView({
                                 <FileText className="w-3 h-3" />
                                 Create Invoice
                               </button>
+                            ) : (
+                              <span className="text-xs text-slate-400">Pending billing</span>
                             )}
                           </div>
                         </td>
@@ -252,14 +260,16 @@ export function OverviewView({
               <h2 className="text-sm font-semibold text-slate-900">Open Client Invoices</h2>
               <p className="text-xs text-slate-500 mt-0.5">Balances awaiting collection</p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('invoices')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap shrink-0"
-            >
-              All invoices
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {canManageBilling && (
+              <button
+                type="button"
+                onClick={() => onNavigate('invoices')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap shrink-0"
+              >
+                All invoices
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {openInvoices.length === 0 ? (
@@ -308,15 +318,17 @@ export function OverviewView({
                           style={{ width: `${pctPaid}%` }}
                         />
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onRecordPayment(inv)}
-                        aria-label={`Record payment for ${inv.invoiceNumber}`}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <CreditCard className="w-3 h-3" />
-                        Record Payment
-                      </button>
+                      {canManageBilling && (
+                        <button
+                          type="button"
+                          onClick={() => onRecordPayment(inv)}
+                          aria-label={`Record payment for ${inv.invoiceNumber}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <CreditCard className="w-3 h-3" />
+                          Record Payment
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -334,14 +346,16 @@ export function OverviewView({
               <h2 className="text-sm font-semibold text-slate-900">Recent Payments Received</h2>
               <p className="text-xs text-slate-500 mt-0.5">Latest client deposits and settlements</p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('payments')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap shrink-0"
-            >
-              Payment ledger
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {canManageBilling && (
+              <button
+                type="button"
+                onClick={() => onNavigate('payments')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap shrink-0"
+              >
+                Payment ledger
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {recentPayments.length === 0 ? (

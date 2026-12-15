@@ -4,3 +4,7 @@ export const CUSTOMER_SERVICE_PHONE = '0799383080';
 export const CUSTOMER_SERVICE_EMAIL = 'amkevents0@gmail.com';
 export const MPESA_PAYBILL_NUMBER = '400200';
 export const LOCAL_DEMO_ADMIN_PASSCODE = 'AA-ADMIN';
+export const EVENT_MANAGER_EMAIL = 'manager@amkevents.co.ke';
+export const EVENT_MANAGER_PASSCODE = 'AA-MANAGER';
+export const ACCOUNTING_STAFF_EMAIL = 'accounts@amkevents.co.ke';
+export const ACCOUNTING_STAFF_PASSCODE = 'AA-ACCOUNTS';

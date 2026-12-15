@@ -8,6 +8,33 @@ import {
   generateNextInvoiceNumber,
   roundCurrency,
 } from '../../utils/billing';
+import { calculateAllocationsTotal } from '../../utils/resources';
+
+function buildLineItemsForBooking(bk: Booking, venue?: Venue): InvoiceLineItem[] {
+  const allocations = bk.allocations ?? [];
+  const allocationsTotal = calculateAllocationsTotal(allocations);
+  const venuePortion = roundCurrency(Math.max(0, bk.quotedTotal - allocationsTotal));
+  return [
+    ...(venuePortion > 0 || allocations.length === 0
+      ? [
+          {
+            id: createId('li'),
+            description: `${venue?.name || 'Venue Rental'} — ${bk.eventTitle} (${bk.startTime}–${bk.endTime})`,
+            quantity: 1,
+            unitPrice: allocations.length === 0 ? bk.quotedTotal : venuePortion,
+          },
+        ]
+      : []),
+    ...allocations.map((alloc) => ({
+      id: createId('li'),
+      description: `${
+        alloc.category === 'vendor' ? 'Vendor' : alloc.category === 'staff' ? 'Staff' : 'Equipment'
+      } · ${alloc.resourceName}`,
+      quantity: alloc.quantity,
+      unitPrice: alloc.unitRate,
+    })),
+  ];
+}
 
 interface InvoiceModalProps {
   open: boolean;
@@ -69,14 +96,7 @@ export function InvoiceModal({
       setBookingId(preselectedBooking.id);
       setIssueDate('2026-12-11');
       setDueDate(preselectedBooking.eventDate);
-      setLineItems([
-        {
-          id: createId('li'),
-          description: `${venue?.name || 'Venue Rental'} — ${preselectedBooking.eventTitle} (${preselectedBooking.startTime}–${preselectedBooking.endTime})`,
-          quantity: 1,
-          unitPrice: preselectedBooking.quotedTotal,
-        },
-      ]);
+      setLineItems(buildLineItemsForBooking(preselectedBooking, venue));
       setTaxRate(16);
       setDiscount(0);
       setStatus('sent');
@@ -134,14 +154,7 @@ export function InvoiceModal({
     if (bk && !invoice) {
       setClientId(bk.clientId);
       const venue = venueMap.get(bk.venueId);
-      setLineItems([
-        {
-          id: createId('li'),
-          description: `${venue?.name || 'Venue Rental'} — ${bk.eventTitle}`,
-          quantity: 1,
-          unitPrice: bk.quotedTotal,
-        },
-      ]);
+      setLineItems(buildLineItemsForBooking(bk, venue));
     }
   };
 

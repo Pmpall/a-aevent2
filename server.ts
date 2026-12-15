@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { clerkMiddleware, getAuth } from '@clerk/express';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 
@@ -15,6 +17,14 @@ const PYTHON_BASE_URL = `http://127.0.0.1:${PYTHON_PORT}`;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const SESSION_COOKIE_NAME = 'aa_client_session';
 const SESSION_MAX_AGE_SECONDS = 86400;
+const INTERNAL_GATEWAY_SECRET = crypto.randomBytes(24).toString('hex');
+const CLERK_PUBLISHABLE_KEY = String(
+  process.env.CLERK_PUBLISHABLE_KEY || process.env.VITE_CLERK_PUBLISHABLE_KEY || ''
+).trim();
+const CLERK_SECRET_KEY = String(process.env.CLERK_SECRET_KEY || '').trim();
+const HAS_CLERK_SERVER =
+  /^pk_(test|live)_[A-Za-z0-9_=-]{10,}$/.test(CLERK_PUBLISHABLE_KEY) &&
+  /^sk_(test|live)_[A-Za-z0-9_=-]{10,}$/.test(CLERK_SECRET_KEY);
 
 let pythonProc: ChildProcess | null = null;
 let shuttingDown = false;
@@ -95,6 +105,7 @@ function startPythonBackend(): void {
     env: {
       ...process.env,
       PYTHON_BACKEND_PORT: String(PYTHON_PORT),
+      INTERNAL_GATEWAY_SECRET,
       PYTHONUNBUFFERED: '1',
     },
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -124,15 +135,38 @@ async function createServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
+  if (HAS_CLERK_SERVER) {
+    app.use(
+      clerkMiddleware({
+        publishableKey: CLERK_PUBLISHABLE_KEY,
+        secretKey: CLERK_SECRET_KEY,
+      })
+    );
+  }
 
   // Forward all /api/* requests to the Python backend service
   app.use('/api', async (req: Request, res: Response) => {
     try {
       const cookieToken = parseSessionCookie(req.headers.cookie);
       const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
+      const clerkAuth = HAS_CLERK_SERVER ? getAuth(req) : null;
+
+      if (req.path === '/auth/clerk-sync' && !HAS_CLERK_SERVER) {
+        res.status(503).json({
+          ok: false,
+          error: 'Clerk server keys (CLERK_SECRET_KEY / CLERK_PUBLISHABLE_KEY) are not configured yet.',
+        });
+        return;
+      }
 
       // CSRF protection on cookie-authenticated mutations
-      if (isMutation && cookieToken && !req.headers.authorization && !isSameOriginMutationAllowed(req)) {
+      if (
+        isMutation &&
+        cookieToken &&
+        !req.headers.authorization &&
+        !clerkAuth?.isAuthenticated &&
+        !isSameOriginMutationAllowed(req)
+      ) {
         res.status(403).json({
           ok: false,
           error: 'Cross-site request validation failed.',
@@ -146,6 +180,19 @@ async function createServer(): Promise<void> {
         headers.authorization = String(req.headers.authorization);
       } else if (cookieToken) {
         headers.authorization = `Bearer ${cookieToken}`;
+      }
+      if (clerkAuth?.isAuthenticated && clerkAuth.userId) {
+        headers['x-clerk-user-id'] = clerkAuth.userId;
+        headers['x-internal-gateway-secret'] = INTERNAL_GATEWAY_SECRET;
+      }
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+        .split(',')[0]
+        .trim();
+      const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim();
+      if (forwardedHost) {
+        headers['x-public-origin'] = `${forwardedProto}://${forwardedHost}`;
       }
       if (req.headers['content-type']) {
         headers['content-type'] = String(req.headers['content-type']);

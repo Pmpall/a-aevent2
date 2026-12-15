@@ -32,11 +32,14 @@ import type {
   AutomatedActivityEvent,
   AvailabilitySlot,
   Booking,
+  BookingResourceAllocation,
   Client,
   ClientAccount,
+  EventResource,
   Invoice,
   Payment,
   RegistrationVerificationChallenge,
+  StaffRole,
   Venue,
 } from '../types';
 import {
@@ -49,16 +52,25 @@ import {
   hasBookingConflict,
   roundCurrency,
 } from '../utils/billing';
+import {
+  calculateAllocationsTotal,
+  validateBookingAllocations,
+} from '../utils/resources';
 
 import {
+  ACCOUNTING_STAFF_EMAIL,
+  ACCOUNTING_STAFF_PASSCODE,
   ADMIN_PRIMARY_EMAIL,
   CUSTOMER_SERVICE_EMAIL,
+  EVENT_MANAGER_EMAIL,
+  EVENT_MANAGER_PASSCODE,
   LOCAL_DEMO_ADMIN_PASSCODE,
 } from '../constants/support';
 
 const LOCAL_STORAGE_KEY = 'aa_events_workspace_v3';
 const LOCAL_CLIENT_SESSION_KEY = 'aa_events_active_client_v1';
 const LOCAL_ADMIN_SESSION_KEY = 'aa_events_admin_session_v1';
+const LOCAL_ADMIN_ROLE_KEY = 'aa_events_admin_role_v1';
 const GMAIL_ONLY_SESSION_HINT_KEY = 'aa_events_gmail_only_auth_v1';
 const BROADCAST_CHANNEL_NAME = 'aa_events_sync';
 export const ADMIN_EMAIL = ADMIN_PRIMARY_EMAIL;
@@ -85,6 +97,7 @@ function saveGmailOnlyHint(enabled: boolean): void {
 
 interface WorkspaceData {
   venues: Venue[];
+  resources: EventResource[];
   clients: Client[];
   bookings: Booking[];
   invoices: Invoice[];
@@ -136,6 +149,28 @@ function loadLocalWorkspace(): WorkspaceData {
         const missingVenues = seeded.venues.filter((v) => !existingVenueIds.has(v.id));
         const mergedVenues = [...parsed.venues, ...missingVenues];
 
+        // Backfill or merge Kenyan vendors, staff & equipment resources
+        const hadResources = Array.isArray(parsed.resources);
+        const existingResources = hadResources ? parsed.resources! : [];
+        const existingResourceIds = new Set(existingResources.map((r) => r.id));
+        const missingResources = seeded.resources.filter((r) => !existingResourceIds.has(r.id));
+        const mergedResources = hadResources
+          ? [...existingResources, ...missingResources]
+          : seeded.resources;
+
+        // Backfill sample allocations on seeded bookings if missing
+        const seedBookingMap = new Map(seeded.bookings.map((b) => [b.id, b]));
+        let backfilledAllocations = false;
+        const mergedBookings = parsed.bookings.map((b) => {
+          if (b.allocations !== undefined) return b;
+          const seedBk = seedBookingMap.get(b.id);
+          if (seedBk?.allocations) {
+            backfilledAllocations = true;
+            return { ...b, allocations: seedBk.allocations };
+          }
+          return b;
+        });
+
         // Backfill missing paymentTime on existing seeded payments
         const seedPaymentMap = new Map(seeded.payments.map((p) => [p.id, p]));
         const mergedPayments = parsed.payments.map((p) => {
@@ -146,14 +181,20 @@ function loadLocalWorkspace(): WorkspaceData {
 
         const merged: WorkspaceData = {
           venues: mergedVenues,
+          resources: mergedResources,
           clients: parsed.clients,
-          bookings: parsed.bookings,
+          bookings: mergedBookings,
           invoices: parsed.invoices,
           payments: mergedPayments,
           accounts: Array.isArray(parsed.accounts) ? parsed.accounts : buildSeedAccounts(),
           activities: Array.isArray(parsed.activities) ? parsed.activities : [],
         };
-        if (missingVenues.length > 0) {
+        if (
+          missingVenues.length > 0 ||
+          !hadResources ||
+          missingResources.length > 0 ||
+          backfilledAllocations
+        ) {
           localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
         }
         return merged;
@@ -223,6 +264,30 @@ function saveLocalAdminAuthorized(authorized: boolean) {
   }
 }
 
+function loadLocalAdminRole(): StaffRole {
+  try {
+    const val = localStorage.getItem(LOCAL_ADMIN_ROLE_KEY);
+    if (val === 'event_manager' || val === 'accounting_staff' || val === 'administrator') {
+      return val;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'administrator';
+}
+
+function saveLocalAdminRole(role: StaffRole | null) {
+  try {
+    if (role) {
+      localStorage.setItem(LOCAL_ADMIN_ROLE_KEY, role);
+    } else {
+      localStorage.removeItem(LOCAL_ADMIN_ROLE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 const sanitizeStr = (val: string, max: number) => (val ?? '').trim().slice(0, max);
 
 export class VerificationRequiredError extends Error {
@@ -261,6 +326,7 @@ export function useEventBillingStore() {
   const [localAdminAuthorized, setLocalAdminAuthorized] = useState<boolean>(() =>
     loadLocalAdminAuthorized()
   );
+  const [localAdminRole, setLocalAdminRole] = useState<StaffRole>(() => loadLocalAdminRole());
 
   // Cross-tab automated sync for Local workspace
   useEffect(() => {
@@ -273,6 +339,9 @@ export function useEventBillingStore() {
       }
       if (e.key === LOCAL_ADMIN_SESSION_KEY && !user) {
         setLocalAdminAuthorized(loadLocalAdminAuthorized());
+      }
+      if (e.key === LOCAL_ADMIN_ROLE_KEY && !user) {
+        setLocalAdminRole(loadLocalAdminRole());
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -325,6 +394,8 @@ export function useEventBillingStore() {
         } else {
           saveLocalAdminAuthorized(false);
           setLocalAdminAuthorized(false);
+          saveLocalAdminRole(null);
+          setLocalAdminRole('administrator');
         }
       } else {
         clearGmailAccessToken();
@@ -345,6 +416,7 @@ export function useEventBillingStore() {
   const uid = gmailOnlyMode ? null : user?.uid ?? null;
   const isCloudMode = Boolean(authReady && uid);
   const adminAuthorized = isCloudMode ? cloudIsAdmin : localAdminAuthorized;
+  const adminRole: StaffRole = isCloudMode ? 'administrator' : localAdminRole;
 
   // Publicly subscribe to venues & availability slots in Cloud mode when user signs in,
   // or if user is on cloud mode; in local mode venues & availability come from local data.
@@ -644,6 +716,8 @@ export function useEventBillingStore() {
     setLocalSessionAccountId(null);
     saveLocalAdminAuthorized(false);
     setLocalAdminAuthorized(false);
+    saveLocalAdminRole(null);
+    setLocalAdminRole('administrator');
     try {
       if (user) {
         await signOutUser();
@@ -680,20 +754,41 @@ export function useEventBillingStore() {
         return true;
       }
       const normalizedEmail = sanitizeStr(email, 160).toLowerCase();
-      const allowedEmails = [ADMIN_PRIMARY_EMAIL.toLowerCase(), CUSTOMER_SERVICE_EMAIL.toLowerCase()];
-      if (!allowedEmails.includes(normalizedEmail)) {
+      const cleanPasscode = (passcode ?? '').trim().toUpperCase();
+
+      let matchedRole: StaffRole | null = null;
+      let expectedPasscode = LOCAL_DEMO_ADMIN_PASSCODE;
+
+      if (
+        normalizedEmail === ADMIN_PRIMARY_EMAIL.toLowerCase() ||
+        normalizedEmail === CUSTOMER_SERVICE_EMAIL.toLowerCase()
+      ) {
+        matchedRole = 'administrator';
+        expectedPasscode = LOCAL_DEMO_ADMIN_PASSCODE;
+      } else if (normalizedEmail === EVENT_MANAGER_EMAIL.toLowerCase()) {
+        matchedRole = 'event_manager';
+        expectedPasscode = EVENT_MANAGER_PASSCODE;
+      } else if (normalizedEmail === ACCOUNTING_STAFF_EMAIL.toLowerCase()) {
+        matchedRole = 'accounting_staff';
+        expectedPasscode = ACCOUNTING_STAFF_PASSCODE;
+      }
+
+      if (!matchedRole) {
         throw new Error(
-          `Unauthorized admin email. Sign in with ${ADMIN_PRIMARY_EMAIL} or ${CUSTOMER_SERVICE_EMAIL}.`
+          `Unauthorized staff email. Use ${ADMIN_PRIMARY_EMAIL}, ${EVENT_MANAGER_EMAIL}, or ${ACCOUNTING_STAFF_EMAIL}.`
         );
       }
-      if ((passcode ?? '').trim().toUpperCase() !== LOCAL_DEMO_ADMIN_PASSCODE) {
-        throw new Error(`Invalid admin passcode. Use ${LOCAL_DEMO_ADMIN_PASSCODE} for local preview access.`);
+      if (cleanPasscode !== expectedPasscode) {
+        throw new Error(`Invalid access passcode for ${normalizedEmail}. Expected ${expectedPasscode}.`);
       }
-      // Auto-logout client session when Admin logs in
+
+      // Auto-logout client session when Admin/Staff logs in
       await revokeBackendSession();
       setBackendAccount(null);
       saveLocalSessionAccountId(null);
       setLocalSessionAccountId(null);
+      saveLocalAdminRole(matchedRole);
+      setLocalAdminRole(matchedRole);
       saveLocalAdminAuthorized(true);
       setLocalAdminAuthorized(true);
       return true;
@@ -708,6 +803,8 @@ export function useEventBillingStore() {
     setGmailEmail(null);
     saveLocalAdminAuthorized(false);
     setLocalAdminAuthorized(false);
+    saveLocalAdminRole(null);
+    setLocalAdminRole('administrator');
     if (user) {
       await signOutUser();
     }
@@ -914,6 +1011,8 @@ export function useEventBillingStore() {
       // Auto-logout any active Admin session when verified Client activates
       saveLocalAdminAuthorized(false);
       setLocalAdminAuthorized(false);
+      saveLocalAdminRole(null);
+      setLocalAdminRole('administrator');
       if (user && cloudIsAdmin) {
         await signOutUser();
       }
@@ -1012,6 +1111,8 @@ export function useEventBillingStore() {
       // Auto-logout any active Admin session when Client signs in
       saveLocalAdminAuthorized(false);
       setLocalAdminAuthorized(false);
+      saveLocalAdminRole(null);
+      setLocalAdminRole('administrator');
       if (user && cloudIsAdmin) {
         await signOutUser();
       }
@@ -1038,6 +1139,24 @@ export function useEventBillingStore() {
     }
   }, [user, revokeBackendSession]);
 
+  const applyClerkAccount = useCallback(
+    (account: ClientAccount | null) => {
+      if (!account) {
+        setBackendAccount((prev) => (prev?.clerkUserId ? null : prev));
+        return;
+      }
+      saveLocalAdminAuthorized(false);
+      setLocalAdminAuthorized(false);
+      saveLocalAdminRole(null);
+      setLocalAdminRole('administrator');
+      setBackendAccount(account);
+      saveLocalSessionAccountId(null);
+      setLocalSessionAccountId(null);
+      syncVerifiedClientToWorkspace(account, false);
+    },
+    [syncVerifiedClientToWorkspace]
+  );
+
   const seedCloudWorkspace = useCallback(async () => {
     if (!uid) return;
     setSeedingCloud(true);
@@ -1063,8 +1182,9 @@ export function useEventBillingStore() {
 
       const batch2 = writeBatch(db);
       for (const b of seed.bookings) {
+        const { allocations: _localAllocations, ...cloudBooking } = b;
         batch2.set(doc(db, 'bookings', b.id), {
-          ...b,
+          ...cloudBooking,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1239,6 +1359,57 @@ export function useEventBillingStore() {
     [uid, updateLocal]
   );
 
+  // --- Resource (Vendors, Staff, Equipment) Mutations ---
+  const saveResource = useCallback(
+    async (resourceInput: Omit<EventResource, 'id'> & { id?: string }) => {
+      const id = resourceInput.id && resourceInput.id.length > 0 ? resourceInput.id : createId('res');
+      const isEdit = data.resources.some((r) => r.id === id);
+      const payload: EventResource = {
+        id,
+        name: sanitizeStr(resourceInput.name, 120),
+        category: resourceInput.category,
+        specialty: sanitizeStr(resourceInput.specialty, 140),
+        contactEmail: resourceInput.contactEmail ? sanitizeStr(resourceInput.contactEmail, 160) : undefined,
+        contactPhone: resourceInput.contactPhone ? sanitizeStr(resourceInput.contactPhone, 40) : undefined,
+        totalQuantity: Math.max(1, Math.min(10000, Math.round(Number(resourceInput.totalQuantity) || 1))),
+        unitRate: Math.max(0, roundCurrency(Number(resourceInput.unitRate) || 0)),
+        status: resourceInput.status,
+        notes: sanitizeStr(resourceInput.notes, 500),
+      };
+
+      updateLocal((prev) => ({
+        ...prev,
+        resources: isEdit
+          ? prev.resources.map((r) => (r.id === id ? payload : r))
+          : [payload, ...prev.resources],
+        activities: !isEdit
+          ? [
+              {
+                id: createId('act'),
+                type: 'booking_created' as const,
+                title: `New ${payload.category} added: ${payload.name}`,
+                detail: `${payload.specialty} · Qty ${payload.totalQuantity} @ Ksh ${payload.unitRate.toLocaleString('en-KE')}`,
+                timestamp: new Date().toISOString(),
+              },
+              ...prev.activities,
+            ].slice(0, 30)
+          : prev.activities,
+      }));
+      return payload;
+    },
+    [data.resources, updateLocal]
+  );
+
+  const deleteResource = useCallback(
+    async (resourceId: string) => {
+      updateLocal((prev) => ({
+        ...prev,
+        resources: prev.resources.filter((r) => r.id !== resourceId),
+      }));
+    },
+    [updateLocal]
+  );
+
   // --- Booking Mutations ---
   const saveBooking = useCallback(
     async (
@@ -1247,6 +1418,17 @@ export function useEventBillingStore() {
     ) => {
       const id = bookingInput.id && bookingInput.id.length > 0 ? bookingInput.id : createId('bk');
       const isEdit = data.bookings.some((b) => b.id === id);
+      const cleanAllocations: BookingResourceAllocation[] = (bookingInput.allocations ?? [])
+        .filter((a) => Number(a.quantity) > 0)
+        .slice(0, 25)
+        .map((a) => ({
+          resourceId: sanitizeStr(a.resourceId, 64),
+          resourceName: sanitizeStr(a.resourceName, 120),
+          category: a.category,
+          quantity: Math.max(1, Math.round(Number(a.quantity) || 1)),
+          unitRate: Math.max(0, roundCurrency(Number(a.unitRate) || 0)),
+        }));
+
       const payload: Booking = {
         id,
         ownerId: uid ?? 'demo_user',
@@ -1261,6 +1443,7 @@ export function useEventBillingStore() {
         status: bookingInput.status,
         quotedTotal: Math.max(0, roundCurrency(Number(bookingInput.quotedTotal) || 0)),
         notes: sanitizeStr(bookingInput.notes, 1000),
+        allocations: cleanAllocations,
       };
 
       const conflictCheck = hasBookingConflict(
@@ -1278,19 +1461,53 @@ export function useEventBillingStore() {
         throw new Error(conflictCheck.reason || 'Double booking detected for this venue and time slot.');
       }
 
+      const allocationCheck = validateBookingAllocations(
+        cleanAllocations,
+        data.resources,
+        {
+          id,
+          eventDate: payload.eventDate,
+          startTime: payload.startTime,
+          endTime: payload.endTime,
+          status: payload.status,
+        },
+        data.bookings
+      );
+      if (!allocationCheck.valid) {
+        throw new Error(allocationCheck.errors[0] || 'Resource allocation exceeds available stock for this slot.');
+      }
+
       const venue = data.venues.find((v) => v.id === payload.venueId);
       const client = data.clients.find((c) => c.id === payload.clientId);
 
-      // Prepare optional auto-generated invoice for client portal or requested bookings
+      // Prepare optional auto-generated invoice with itemized venue & resource line items
       let autoInvoice: Invoice | null = null;
       if (!isEdit && options?.autoInvoice) {
+        const allocationsTotal = calculateAllocationsTotal(cleanAllocations);
+        const venuePortion = roundCurrency(Math.max(0, payload.quotedTotal - allocationsTotal));
         const lineItems = [
-          {
+          ...(venuePortion > 0 || cleanAllocations.length === 0
+            ? [
+                {
+                  id: createId('li'),
+                  description: `${venue?.name || 'Venue Rental'} — ${payload.eventTitle} (${payload.startTime}–${payload.endTime})`,
+                  quantity: 1,
+                  unitPrice: cleanAllocations.length === 0 ? payload.quotedTotal : venuePortion,
+                },
+              ]
+            : []),
+          ...cleanAllocations.map((alloc) => ({
             id: createId('li'),
-            description: `${venue?.name || 'Venue Rental'} — ${payload.eventTitle} (${payload.startTime}–${payload.endTime})`,
-            quantity: 1,
-            unitPrice: payload.quotedTotal,
-          },
+            description: `${
+              alloc.category === 'vendor'
+                ? 'Vendor'
+                : alloc.category === 'staff'
+                ? 'Staff'
+                : 'Equipment'
+            } · ${alloc.resourceName}`,
+            quantity: alloc.quantity,
+            unitPrice: alloc.unitRate,
+          })),
         ];
         const totals = calculateInvoiceTotals(lineItems, 16, 0);
         autoInvoice = {
@@ -1327,8 +1544,8 @@ export function useEventBillingStore() {
                   ? `Client booking submitted: ${payload.eventTitle}`
                   : `Booking created: ${payload.eventTitle}`,
               detail: `${client?.company || client?.name || 'Client'} · ${venue?.name || 'Venue'} on ${payload.eventDate}${
-                autoInvoice ? ` · Auto-issued ${autoInvoice.invoiceNumber}` : ''
-              }`,
+                cleanAllocations.length > 0 ? ` · ${cleanAllocations.length} resource(s)` : ''
+              }${autoInvoice ? ` · Auto-issued ${autoInvoice.invoiceNumber}` : ''}`,
               timestamp: new Date().toISOString(),
             }
           : null;
@@ -1345,46 +1562,47 @@ export function useEventBillingStore() {
       }
 
       try {
+        const { allocations: _omitAllocations, ...firestoreBooking } = payload;
         const batch = writeBatch(db);
         const availId = `avail_${id}`;
         if (isEdit) {
           batch.update(doc(db, 'bookings', id), {
-            venueId: payload.venueId,
-            clientId: payload.clientId,
-            eventTitle: payload.eventTitle,
-            eventType: payload.eventType,
-            eventDate: payload.eventDate,
-            startTime: payload.startTime,
-            endTime: payload.endTime,
-            guestCount: payload.guestCount,
-            status: payload.status,
-            quotedTotal: payload.quotedTotal,
-            notes: payload.notes,
+            venueId: firestoreBooking.venueId,
+            clientId: firestoreBooking.clientId,
+            eventTitle: firestoreBooking.eventTitle,
+            eventType: firestoreBooking.eventType,
+            eventDate: firestoreBooking.eventDate,
+            startTime: firestoreBooking.startTime,
+            endTime: firestoreBooking.endTime,
+            guestCount: firestoreBooking.guestCount,
+            status: firestoreBooking.status,
+            quotedTotal: firestoreBooking.quotedTotal,
+            notes: firestoreBooking.notes,
             updatedAt: serverTimestamp(),
           });
           batch.update(doc(db, 'availability', availId), {
-            venueId: payload.venueId,
-            eventDate: payload.eventDate,
-            startTime: payload.startTime,
-            endTime: payload.endTime,
-            status: payload.status,
+            venueId: firestoreBooking.venueId,
+            eventDate: firestoreBooking.eventDate,
+            startTime: firestoreBooking.startTime,
+            endTime: firestoreBooking.endTime,
+            status: firestoreBooking.status,
             updatedAt: serverTimestamp(),
           });
         } else {
           batch.set(doc(db, 'bookings', id), {
-            ...payload,
+            ...firestoreBooking,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           batch.set(doc(db, 'availability', availId), {
             id: availId,
             bookingId: id,
-            ownerId: payload.ownerId,
-            venueId: payload.venueId,
-            eventDate: payload.eventDate,
-            startTime: payload.startTime,
-            endTime: payload.endTime,
-            status: payload.status,
+            ownerId: firestoreBooking.ownerId,
+            venueId: firestoreBooking.venueId,
+            eventDate: firestoreBooking.eventDate,
+            startTime: firestoreBooking.startTime,
+            endTime: firestoreBooking.endTime,
+            status: firestoreBooking.status,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -1402,7 +1620,7 @@ export function useEventBillingStore() {
         handleFirestoreError(err, isEdit ? OperationType.UPDATE : OperationType.CREATE, `bookings/${id}`);
       }
     },
-    [data.bookings, data.venues, data.clients, data.invoices, conflictScheduleBookings, uid, updateLocal]
+    [data.bookings, data.venues, data.clients, data.invoices, data.resources, conflictScheduleBookings, uid, updateLocal]
   );
 
   const updateBookingStatus = useCallback(
@@ -1718,12 +1936,14 @@ export function useEventBillingStore() {
     user,
     cloudIsAdmin,
     adminAuthorized,
+    adminRole,
     isCloudMode,
     loading,
     authError,
     syncError,
     seedingCloud,
     venues: data.venues,
+    resources: data.resources,
     clients: data.clients,
     bookings: data.bookings,
     invoices: data.invoices,
@@ -1746,9 +1966,12 @@ export function useEventBillingStore() {
     resendClientVerificationCode,
     signInClientAccount,
     signOutClientAccount,
+    applyClerkAccount,
     seedCloudWorkspace,
     resetDemoWorkspace,
     saveVenue,
+    saveResource,
+    deleteResource,
     saveClient,
     deleteClient,
     saveBooking,
